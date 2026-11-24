@@ -27,6 +27,21 @@ namespace PlcTest.View.Support
         public static readonly Color Border = Color.FromArgb(217, 222, 231);
 
         /// <summary>
+        /// 禁用按钮的底板。比 Surface 灰一档，用来和可用状态拉开距离。
+        /// </summary>
+        public static readonly Color DisabledSurface = Color.FromArgb(244, 245, 247);
+
+        /// <summary>
+        /// 禁用按钮的文字。比 TextPrimary 淡得多，配合底板一起表意。
+        /// </summary>
+        public static readonly Color DisabledText = Color.FromArgb(176, 181, 190);
+
+        /// <summary>
+        /// 禁用按钮的边框。比 Border 更淡，弱化轮廓。
+        /// </summary>
+        public static readonly Color DisabledBorder = Color.FromArgb(233, 236, 241);
+
+        /// <summary>
         /// 主要文字。
         /// </summary>
         public static readonly Color TextPrimary = Color.FromArgb(31, 35, 41);
@@ -192,11 +207,8 @@ namespace PlcTest.View.Support
             // 系统视觉样式会盖掉上面设置的颜色，必须同时关掉。
             button.UseVisualStyleBackColor = false;
             button.FlatAppearance.BorderSize = 1;
-            button.FlatAppearance.BorderColor = Border;
             button.FlatAppearance.MouseOverBackColor = ControlHover;
             button.FlatAppearance.MouseDownBackColor = ControlPressed;
-            button.BackColor = Surface;
-            button.ForeColor = TextPrimary;
             button.Font = BodyFont;
             button.Cursor = Cursors.Hand;
 
@@ -209,6 +221,48 @@ namespace PlcTest.View.Support
             {
                 button.Height = minHeight;
             }
+
+            // 关掉系统视觉样式后，WinForms 不会再画禁用态，只把文字灰度化，
+            // 底板和边框维持原样，于是「可用」和「不可用」几乎一样。
+            // 这里按状态把三样一起换掉，并挂上事件跟随后续变化——
+            // UpdateButtonState 会在运行时反复改 Enabled，只在 Load 时上一次色会停在初始状态。
+            ApplyButtonState(button);
+            button.EnabledChanged -= OnButtonEnabledChanged;
+            button.EnabledChanged += OnButtonEnabledChanged;
+        }
+
+        /// <summary>
+        /// Enabled 变化后重新上色。
+        /// </summary>
+        /// <param name="sender">来源按钮</param>
+        /// <param name="e">事件参数</param>
+        private static void OnButtonEnabledChanged(object sender, EventArgs e)
+        {
+            Button button = sender as Button;
+            if (button != null)
+            {
+                ApplyButtonState(button);
+            }
+        }
+
+        /// <summary>
+        /// 普通按钮按可用状态上色。
+        /// </summary>
+        /// <param name="button">目标按钮</param>
+        private static void ApplyButtonState(Button button)
+        {
+            if (button.Enabled)
+            {
+                button.BackColor = Surface;
+                button.ForeColor = TextPrimary;
+                button.FlatAppearance.BorderColor = Border;
+            }
+            else
+            {
+                button.BackColor = DisabledSurface;
+                button.ForeColor = DisabledText;
+                button.FlatAppearance.BorderColor = DisabledBorder;
+            }
         }
 
         /// <summary>
@@ -218,11 +272,52 @@ namespace PlcTest.View.Support
         public static void ApplyPrimary(Button button)
         {
             StyleButton(button);
-            button.BackColor = Accent;
-            button.ForeColor = Color.White;
-            button.FlatAppearance.BorderColor = Accent;
-            button.FlatAppearance.MouseOverBackColor = AccentHover;
-            button.FlatAppearance.MouseDownBackColor = AccentPressed;
+
+            // StyleButton 挂的是普通配色的事件，这里换成主按钮版本，
+            // 否则 Enabled 一变就被改回白底。
+            button.EnabledChanged -= OnButtonEnabledChanged;
+            button.EnabledChanged -= OnPrimaryEnabledChanged;
+            button.EnabledChanged += OnPrimaryEnabledChanged;
+
+            ApplyPrimaryState(button);
+        }
+
+        /// <summary>
+        /// Enabled 变化后重新给主按钮上色。
+        /// </summary>
+        /// <param name="sender">来源按钮</param>
+        /// <param name="e">事件参数</param>
+        private static void OnPrimaryEnabledChanged(object sender, EventArgs e)
+        {
+            Button button = sender as Button;
+            if (button != null)
+            {
+                ApplyPrimaryState(button);
+            }
+        }
+
+        /// <summary>
+        /// 主按钮按可用状态上色：可用是强调色实底，禁用退成和普通按钮一样的灰。
+        /// </summary>
+        /// <param name="button">目标按钮</param>
+        private static void ApplyPrimaryState(Button button)
+        {
+            if (button.Enabled)
+            {
+                button.BackColor = Accent;
+                button.ForeColor = Color.White;
+                button.FlatAppearance.BorderColor = Accent;
+                button.FlatAppearance.MouseOverBackColor = AccentHover;
+                button.FlatAppearance.MouseDownBackColor = AccentPressed;
+            }
+            else
+            {
+                button.BackColor = DisabledSurface;
+                button.ForeColor = DisabledText;
+                button.FlatAppearance.BorderColor = DisabledBorder;
+                button.FlatAppearance.MouseOverBackColor = DisabledSurface;
+                button.FlatAppearance.MouseDownBackColor = DisabledSurface;
+            }
         }
 
         /// <summary>
