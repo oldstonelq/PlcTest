@@ -199,6 +199,16 @@ namespace PlcTest.View.Support
             button.ForeColor = TextPrimary;
             button.Font = BodyFont;
             button.Cursor = Cursors.Hand;
+
+            // 微软雅黑 9pt 的行高比原来的 Microsoft Sans Serif 大约 3px。
+            // 项目里多数按钮本来就 24 高，只有监视表和日志工具条那批是 22，
+            // 22 装雅黑差一点，文字底部连同下边框一起被裁掉。按字体实际高度兜底，
+            // 不去改设计器里的尺寸——别的按钮本来就是够的。
+            int minHeight = Math.Max(24, BodyFont.Height + 8);
+            if (button.Height < minHeight)
+            {
+                button.Height = minHeight;
+            }
         }
 
         /// <summary>
@@ -312,6 +322,16 @@ namespace PlcTest.View.Support
             button.ForeColor = TextPrimary;
             button.Font = BodyFont;
             button.Cursor = Cursors.Hand;
+
+            // 微软雅黑 9pt 的行高比原来的 Microsoft Sans Serif 大约 3px。
+            // 项目里多数按钮本来就 24 高，只有监视表和日志工具条那批是 22，
+            // 22 装雅黑差一点，文字底部连同下边框一起被裁掉。按字体实际高度兜底，
+            // 不去改设计器里的尺寸——别的按钮本来就是够的。
+            int minHeight = Math.Max(24, BodyFont.Height + 8);
+            if (button.Height < minHeight)
+            {
+                button.Height = minHeight;
+            }
         }
 
         /// <summary>
