@@ -56,7 +56,7 @@ namespace PlcTest.View.Controls
             this._bar.Dock = System.Windows.Forms.DockStyle.Top;
             this._bar.Location = new System.Drawing.Point(0, 0);
             this._bar.Name = "_bar";
-            this._bar.Size = new System.Drawing.Size(600, 30);
+            this._bar.Size = new System.Drawing.Size(600, 34);
             this._bar.TabIndex = 0;
             // 
             // _btnAdd
@@ -133,7 +133,7 @@ namespace PlcTest.View.Controls
             this.colStatus});
             this._grid.Dock = System.Windows.Forms.DockStyle.Fill;
             this._grid.EditMode = System.Windows.Forms.DataGridViewEditMode.EditOnEnter;
-            this._grid.Location = new System.Drawing.Point(0, 30);
+            this._grid.Location = new System.Drawing.Point(0, 34);
             this._grid.MultiSelect = true;
             this._grid.Name = "_grid";
             this._grid.RowHeadersWidth = 26;

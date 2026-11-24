@@ -44,7 +44,7 @@ namespace PlcTest.View.Controls
             this._bar.Dock = System.Windows.Forms.DockStyle.Top;
             this._bar.Location = new System.Drawing.Point(0, 0);
             this._bar.Name = "_bar";
-            this._bar.Size = new System.Drawing.Size(600, 26);
+            this._bar.Size = new System.Drawing.Size(600, 30);
             this._bar.TabIndex = 0;
             // 
             // _btnPause
@@ -98,7 +98,7 @@ namespace PlcTest.View.Controls
             this._box.Font = new System.Drawing.Font("Consolas", 9F);
             this._box.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(44)))), ((int)(((byte)(44)))), ((int)(((byte)(42)))));
             this._box.HideSelection = false;
-            this._box.Location = new System.Drawing.Point(0, 26);
+            this._box.Location = new System.Drawing.Point(0, 30);
             this._box.Name = "_box";
             this._box.ReadOnly = true;
             this._box.ScrollBars = System.Windows.Forms.RichTextBoxScrollBars.Both;
