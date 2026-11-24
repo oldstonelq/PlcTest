@@ -20,7 +20,7 @@ namespace PlcTest.View.Controls
     public partial class MonitorDetailView : UserControl
     {
         /// <summary>被选中区块的底色</summary>
-        private static readonly Color SelectedBack = Color.FromArgb(232, 242, 252);
+        private static readonly Color SelectedBack = AppTheme.GridSelection;
 
         /// <summary>区块列表，与监视条目一一对应</summary>
         private readonly List<MonitorRegionBlock> _blocks = new List<MonitorRegionBlock>();

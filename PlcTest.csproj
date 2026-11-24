@@ -200,6 +200,7 @@
     <Compile Include="View\Forms\PlcWorkspaceForm.Designer.cs">
       <DependentUpon>PlcWorkspaceForm.cs</DependentUpon>
     </Compile>
+    <Compile Include="View\Support\AppTheme.cs" />
     <Compile Include="View\Support\AddressTextParser.cs" />
     <Compile Include="View\Support\MonitorItem.cs" />
     <Compile Include="View\Support\MonitorReadResult.cs" />

@@ -15,6 +15,7 @@ using System.Net;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using PlcTest.View.Support;
 using static System.Windows.Forms.VisualStyles.VisualStyleElement.Button;
 
 namespace PlcTest.View.Forms
@@ -79,6 +80,10 @@ namespace PlcTest.View.Forms
         private void MainForm_Load(object sender, EventArgs e)
         {
             this.Text = OtherTool.GetSoftwareVersion();
+
+            // 放在 Load 而不是构造里：设计器会执行构造，但那时代码还没跑起来，
+            // 把样式写进 Designer 会产生大量无意义的 diff。
+            AppTheme.Apply(this);
         }
         #region Button
         /// <summary>

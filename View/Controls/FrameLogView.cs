@@ -1,6 +1,7 @@
 using PlcTest.Models;
 using System;
 using System.Drawing;
+using PlcTest.View.Support;
 using System.Windows.Forms;
 
 namespace PlcTest.View.Controls
@@ -204,13 +205,13 @@ namespace PlcTest.View.Controls
             switch (frame.Direction)
             {
                 case CommFrameDirection.Send:
-                    return Color.FromArgb(24, 95, 165);
+                    return AppTheme.Info;
                 case CommFrameDirection.Receive:
-                    return Color.FromArgb(15, 110, 86);
+                    return AppTheme.Success;
                 default:
                     return IsWarning(frame.Caption)
-                        ? Color.FromArgb(163, 45, 45)
-                        : Color.FromArgb(95, 94, 90);
+                        ? AppTheme.Danger
+                        : AppTheme.TextSecondary;
             }
         }
 
@@ -340,7 +341,7 @@ namespace PlcTest.View.Controls
             if (_paused)
             {
                 _btnPause.Text = _pending.Count > 0 ? "继续(" + _pending.Count + ")" : "继续";
-                _btnPause.ForeColor = Color.FromArgb(163, 45, 45);
+                _btnPause.ForeColor = AppTheme.Danger;
             }
             else
             {

@@ -51,7 +51,11 @@ namespace PlcTest.View.Forms
             InitializeComponent();
 
             // SplitterDistance 要等控件有真实尺寸才能设，设计器里不执行 Load
-            Load += (s, e) => { try { _middle.SplitterDistance = 190; } catch { } };
+            Load += (s, e) =>
+            {
+                try { _middle.SplitterDistance = 190; } catch { }
+                AppTheme.Apply(this);
+            };
         }
 
         /// <summary>

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
+using PlcTest.View.Support;
 using PlcTest.Models;
 using PlcTest.Protocols;
 
@@ -191,6 +192,9 @@ namespace PlcTest.View.Forms
             });
 
             _cmbCommunicationKind.SelectedIndex = 0;
+
+            // 选项区是上面 RefreshProtocols 动态生成的，必须等它建完再套样式
+            AppTheme.Apply(this);
         }
 
         #region 协议与选项

@@ -334,7 +334,7 @@ namespace PlcTest.View.Controls
             if (_address == null && _tbAddress != null && _tbAddress.Text.Trim().Length == 0)
             {
                 // 刚打开还没输入：给个示例，但不要用红色报错吓人
-                _labHint.ForeColor = Color.FromArgb(95, 94, 90);
+                _labHint.ForeColor = AppTheme.TextSecondary;
                 _labHint.Text = "输入地址，例如 " + _capability.SuggestExample(Kind == AddressValueKind.Bit);
                 return;
             }
@@ -343,14 +343,14 @@ namespace PlcTest.View.Controls
             {
                 DeviceAreaInfo info = _capability.Find(_address.Area);
                 string name = info != null ? info.Name : string.Empty;
-                _labHint.ForeColor = Color.FromArgb(15, 110, 86);
+                _labHint.ForeColor = AppTheme.Success;
                 _labHint.Text = string.Format("{0}{1} · {2} · {3} · {4} 点",
                     _address.Area, _address.Address, name,
                     Kind == AddressValueKind.Bit ? "按位" : "按字", Length);
             }
             else
             {
-                _labHint.ForeColor = Color.FromArgb(163, 45, 45);
+                _labHint.ForeColor = AppTheme.Danger;
                 _labHint.Text = _error ?? string.Empty;
             }
         }

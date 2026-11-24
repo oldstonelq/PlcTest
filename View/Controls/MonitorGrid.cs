@@ -538,7 +538,7 @@ namespace PlcTest.View.Controls
 
             DataGridViewCell cell = _grid.Rows[rowIndex].Cells[ColStatus];
             cell.Value = text;
-            cell.Style.ForeColor = isError ? Color.FromArgb(163, 45, 45) : Color.FromArgb(15, 110, 86);
+            cell.Style.ForeColor = isError ? AppTheme.Danger : AppTheme.Success;
         }
     }
 }

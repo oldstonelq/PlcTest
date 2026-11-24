@@ -29,11 +29,11 @@ namespace PlcTest.View.Controls
         private const int BarHeight = 26;
 
         /// <summary>交替行底色，让相邻行不糊在一起</summary>
-        private static readonly Color AlternateRow = Color.FromArgb(247, 248, 250);
+        private static readonly Color AlternateRow = AppTheme.GridAlternateRow;
         /// <summary>位值为 1 时的文字色</summary>
-        private static readonly Color BitOn = Color.FromArgb(15, 110, 86);
+        private static readonly Color BitOn = AppTheme.Success;
         /// <summary>读取失败时标题的颜色</summary>
-        private static readonly Color ErrorText = Color.FromArgb(163, 45, 45);
+        private static readonly Color ErrorText = AppTheme.Danger;
 
         /// <summary>当前绑定的监视条目</summary>
         private MonitorItem _item;
@@ -380,7 +380,7 @@ namespace PlcTest.View.Controls
                 Dock = DockStyle.Fill,
                 Margin = Padding.Empty,
                 TextAlign = ContentAlignment.MiddleCenter,
-                BackColor = alternate ? AlternateRow : SystemColors.Window,
+                BackColor = alternate ? AlternateRow : AppTheme.Surface,
             };
         }
 
