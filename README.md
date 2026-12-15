@@ -29,12 +29,11 @@
 
 ### 分层与依赖
 
-整体分四层：**`Models`（模型）→ `Protocols` / `Tool`（协议知识与工具）→ `Client` / `Server`（通讯层）→ `View`（界面）**，依赖严格单向：
+主程序仍是一个 WinForms 工程。上图为早期概览，当前代码按以下职责组织：
 
-- `Models` 只 `using System.*`，是叶节点；
-- `Protocols`、`Tool` 只向下依赖 `Models`；
-- `Client` 与 `Server` **互不依赖**（服务端模拟软元件时查的是 `Protocols` 里的软元件表，不反向引用客户端）；
-- 只有 `View` 同时依赖 `Client` / `Server`。
+- `Models` 定义地址、结果和报文；`Protocols` 提供软元件表、地址布局和流式组帧，`Tool` 提供转换与校验。
+- `Client` 和 `Server` 分别执行通讯事务和模拟设备请求，不直接引用对方的实现。两个 Builder 通过组装入口 `ProtocolRegistry` 取得工厂，区域和选项查询也使用同一份登记。
+- `Services` 处理读写、输入值换算和模拟寄存器操作，不依赖 WinForms。`View` 负责交互，两个工作台共用 `WorkspacePresenter` 管理忙碌状态和结果展示。
 
 ### 通讯与协议抽象
 
@@ -198,7 +197,8 @@ ProtocolOptions（键值袋）→ Builder.UseOptions(options) → IProtocolOptio
 
 界面细节：
 
-- **监视列表**（`MonitorGrid`）：一行一个地址，列 = 地址 / 方式 / 长度 / 值 / 状态，**位与字可以混排**；后台周期读取，非法地址在状态列标红。
+- **监视列表**（`MonitorGrid`）：一行一个地址，位与字可以混排。暂停、修改地址、排序或增删行会使旧轮次失效，迟到的结果不会写到新行或传给详情页。
+- **单次读写**：两个工作台在操作完成前都保持读写按钮禁用，状态定时刷新不会提前解除忙碌状态。写入按输入值换算点数，不修改下一次读取的长度。
 - **报文视图**（`FrameLogView`）：TX / RX 分色、HEX 显示、暂停 / 清空 / 复制 / 自动滚动，超过行数上限从头部裁剪。
 - **四个窗体都是固定尺寸**（`FixedSingle` / `Fixed3D` / `FixedDialog`），禁用最大化与最小化。
 - 五个窗体/控件（两个工作台、`AddressInputPanel`、`MonitorGrid`、`FrameLogView`）都可用 VS 设计器打开；`ConnectSettingsForm` 因选项行随协议变化，仍是代码布局。
@@ -345,14 +345,14 @@ PLCClient/
 │  ├─ PlcServer/                   PlcServerBase（公共骨架）+ 四个模拟服务
 │  │                               Melsec / Inovance / Omron / Siemens
 │  └─ PlcServerBuilder.cs          服务端建造者（调用协议登记的工厂）
-├─ Services/                       RegisterService（登记与填充）
+├─ Services/                       WorkspaceService（读写与输入换算）/ RegisterService（登记与填充）
 ├─ Tests/PlcTest.SmokeTest/        控制台回归测试，包含本机 TCP 和 WinForms 测试
 ├─ View/                           界面层，按「是不是可视控件」分三个目录
 │  ├─ Forms/                       MainForm / ConnectSettingsForm / PlcWorkspaceForm / PlcServerWorkspaceForm
 │  ├─ Controls/                    MGroupBox（自绘分组框）/ FrameLogView（报文视图）/
 │  │                               AddressInputPanel（地址栏）/ MonitorGrid（监视列表）
 │  └─ Support/                     ProtocolCapability（协议能力快照）/ AddressTextParser（地址解析）/
-│                                  MonitorReadResult（一次读取的结果）
+│                                  WorkspacePresenter（操作状态与展示）/ MonitorReadResult（一次读取的结果）
 ├─ Tool/                           ConverterTool（位/字节/ASCII）/ DataFormatConverter（32 位排列）/
 │                                  OtherTool（校验）/ ProtocolOptionValues（选项值夹范围）/ StructureHelp
 ├─ Document/                       协议报文、厂商手册与架构资料
@@ -404,6 +404,7 @@ dotnet build .\PLCTest.slnx -c Release
 - **TCP 流式收发**：十种协议各自通过本机套接字建连、连续读写字和奇数个位；另测合帧、不同位置拆帧、延迟短头和断线丢弃半帧
 - **会话与故障注入**：并发读写、S7 / FINS 重连握手、日志异常、响应归属、设备拒绝、已写入但应答丢失的分段进度
 - **结构与能力**：协议工厂隔离、区域与机型差异、宽点与跨段、DB / EM 登记隔离、区间清零、`Result<T>.Kind` 分类
+- **工作台**：状态定时器跨周期不提前启用按钮，监视暂停或改行后旧结果不得更新列表和详情
 - **界面代理测试**：每个可设计控件/窗体用无参构造实例化并遍历控件树（等价于设计器打开时做的事），窗体边框断言「不可调整」
 - **协议选项**：登记表、越界夹取、选项真正落到帧（汇川 Easy 剩 7 个软元件、S7 槽号进 COTP、PDU 长度进 Setup）
 

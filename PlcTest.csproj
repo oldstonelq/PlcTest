@@ -105,6 +105,7 @@
     <Compile Include="Client\ClientInterface\IDataFormatConfigurable.cs" />
     <Compile Include="Models\CommFrame.cs" />
     <Compile Include="Services\RegisterService.cs" />
+    <Compile Include="Services\WorkspaceService.cs" />
     <Compile Include="Models\Enums.cs" />
     <Compile Include="Models\DataFormat.cs" />
     <Compile Include="Models\DeviceAreaInfo.cs" />
@@ -212,6 +213,7 @@
     <Compile Include="View\Support\MonitorReadResult.cs" />
     <Compile Include="View\Support\ProtocolCapability.cs" />
     <Compile Include="View\Support\ScreenFit.cs" />
+    <Compile Include="View\Support\WorkspacePresenter.cs" />
     <Compile Include="Tool\DataFormatConverter.cs" />
     <Compile Include="Tool\OtherTool.cs" />
     <Compile Include="Tool\ProtocolOptionValues.cs" />

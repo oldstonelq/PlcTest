@@ -1,14 +1,11 @@
 using PlcTest.Client.ClientInterface;
 using PlcTest.Protocols;
+using PlcTest.Services;
 using PlcTest.Models;
-using PlcTest.View.Controls;
 using PlcTest.View.Support;
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
-using System.Text;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace PlcTest.View.Forms
@@ -28,6 +25,7 @@ namespace PlcTest.View.Forms
     {
         /// <summary>客户端实例</summary>
         private IPlcClient _client;
+        private WorkspacePresenter _workspace;
         /// <summary>协议能力快照</summary>
         private ProtocolCapability _capability;
         /// <summary>当前生效的协议私有选项的显示文本（如「机型=Easy · 字节序=CDAB」），空串表示无选项</summary>
@@ -97,7 +95,9 @@ namespace PlcTest.View.Forms
             _leftTitle.Text = "  软元件（" + _capability.Areas.Count + " 项）";
             _addressPanel.Capability = _capability;
             _monitor.Capability = _capability;
-            _monitor.Reader = ReadForMonitor;
+            _workspace = new WorkspacePresenter(new WorkspaceService(client), _addressPanel, _tbReadResult,
+                _tbWriteValue, _frameLog.Append, RefreshButtons);
+            _monitor.Reader = _workspace.ReadForMonitor;
             _monitor.RowUpdated += _detail.Apply;
             _monitor.AutoRefreshChanged += running =>
             {
@@ -119,9 +119,9 @@ namespace PlcTest.View.Forms
 
             _lstAreas.SelectedIndexChanged += (s, e) => OnAreaPicked();
             _addressPanel.AddressChanged += (s, e) => RefreshButtons();
-            _btnRead.Click += OnReadClick;
+            _btnRead.Click += _workspace.OnReadClick;
             _btnClearResult.Click += (s, e) => _tbReadResult.Clear();
-            _btnWrite.Click += OnWriteClick;
+            _btnWrite.Click += _workspace.OnWriteClick;
 
             _client.FrameLogged += _frameLog.Append;
 
@@ -178,9 +178,6 @@ namespace PlcTest.View.Forms
         #region 读取 / 写入
 
         /// <summary>
-        /// 监视列表的读取实现：位走 ReadBitArray，字走 ReadWordArray。
-        /// </summary>
-        /// <summary>
         /// 双击监视表的某行：重建详情页并定位过去。
         /// 先重建再切页——<c>ScrollControlIntoView</c> 对不可见的控件不起作用。
         /// </summary>
@@ -196,272 +193,6 @@ namespace PlcTest.View.Forms
                 _detail.Rebuild(_monitor.Items);
                 _detail.FocusRegion(index);
             }));
-        }
-
-        /// <summary>监视表 / 详情页的读取入口：按地址与长度向 PLC 取值。</summary>
-        private MonitorReadResult ReadForMonitor(PlcAddress address)
-        {
-            if (!_client.IsConnected)
-            {
-                return MonitorReadResult.Fail("未连接");
-            }
-
-            if (address.IsBit)
-            {
-                Result<bool[]> bits = _client.ReadBitArray(address);
-                return bits.IsSuccess ? MonitorReadResult.OfBits(bits.Data) : MonitorReadResult.Fail(bits.ErrorMsg);
-            }
-
-            Result<short[]> words = _client.ReadWordArray(address);
-            return words.IsSuccess ? MonitorReadResult.OfWords(words.Data) : MonitorReadResult.Fail(words.ErrorMsg);
-        }
-
-        /// <summary>「读取」按钮：读一次并显示结果。</summary>
-        private async void OnReadClick(object sender, EventArgs e)
-        {
-            if (!_addressPanel.IsValid)
-            {
-                _tbReadResult.Text = "地址不可用：" + (_addressPanel.ErrorMessage ?? "请先输入地址");
-                return;
-            }
-
-            PlcAddress address = _addressPanel.Address;
-            address.Length = _addressPanel.Length;
-
-            SetBusy(true);
-            try
-            {
-                if (address.IsBit)
-                {
-                    Result<bool[]> result = await Task.Run(() => _client.ReadBitArray(address));
-                    _tbReadResult.Text = result.IsSuccess
-                        ? DescribeBits(address, result.Data)
-                        : "读取失败：" + result.ErrorMsg;
-                    if (!result.IsSuccess) { _frameLog.Append("读取失败：" + result.ErrorMsg); }
-                }
-                else
-                {
-                    Result<short[]> result = await Task.Run(() => _client.ReadWordArray(address));
-                    _tbReadResult.Text = result.IsSuccess
-                        ? DescribeWords(address, result.Data)
-                        : "读取失败：" + result.ErrorMsg;
-                    if (!result.IsSuccess) { _frameLog.Append("读取失败：" + result.ErrorMsg); }
-                }
-            }
-            catch (Exception ex)
-            {
-                _tbReadResult.Text = "读取异常：" + ex.Message;
-            }
-            finally
-            {
-                SetBusy(false);
-            }
-        }
-
-        /// <summary>「写入」按钮：写一次并显示结果。</summary>
-        private async void OnWriteClick(object sender, EventArgs e)
-        {
-            if (!_addressPanel.IsValid)
-            {
-                MessageBox.Show("地址不可用：" + (_addressPanel.ErrorMessage ?? "请先输入地址"), "提示");
-                return;
-            }
-
-            PlcAddress address = _addressPanel.Address;
-            string text = _tbWriteValue.Text;
-
-            SetBusy(true);
-            try
-            {
-                if (address.IsBit)
-                {
-                    bool[] values;
-                    string error;
-                    if (!TryParseBits(text, out values, out error))
-                    {
-                        MessageBox.Show(error, "写入值有误");
-                        return;
-                    }
-
-                    address = AddressLayout.For(_client.Protocol).ForWrite(address, values.Length);
-                    Result<bool> result = values.Length == 1
-                        ? await Task.Run(() => _client.WriteBit(address, values[0]))
-                        : await Task.Run(() => _client.WriteBitArray(address, values));
-
-                    ShowWriteResult(result, address, address.Length);
-                }
-                else
-                {
-                    short[] values;
-                    string error;
-                    if (!TryParseWords(text, out values, out error))
-                    {
-                        MessageBox.Show(error, "写入值有误");
-                        return;
-                    }
-
-                    address = AddressLayout.For(_client.Protocol).ForWrite(address, values.Length);
-                    Result<bool> result = values.Length == 1
-                        ? await Task.Run(() => _client.WriteWord(address, values[0]))
-                        : await Task.Run(() => _client.WriteWordArray(address, values));
-
-                    ShowWriteResult(result, address, address.Length);
-                }
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("写入异常：" + ex.Message, "提示");
-            }
-            finally
-            {
-                SetBusy(false);
-            }
-        }
-
-        /// <summary>把写入结果写到结果框，失败时标红。</summary>
-        private void ShowWriteResult(Result<bool> result, PlcAddress address, int count)
-        {
-            if (result.IsSuccess)
-            {
-                _frameLog.Append("写入成功：" + AddressTextParser.Format(address) + " × " + count);
-                return;
-            }
-
-            MessageBox.Show("写入失败：" + result.ErrorMsg, "提示");
-            _frameLog.Append("写入失败：" + result.ErrorMsg);
-        }
-
-        /// <summary>
-        /// 位写入值：0/1，或 true/false，多个用空格或逗号分隔。
-        /// </summary>
-        private static bool TryParseBits(string text, out bool[] values, out string error)
-        {
-            values = null;
-            error = null;
-
-            string[] parts = SplitValues(text);
-            if (parts.Length == 0)
-            {
-                error = "请输入写入值，例如 1 或 1,0,1";
-                return false;
-            }
-
-            values = new bool[parts.Length];
-            for (int i = 0; i < parts.Length; i++)
-            {
-                string token = parts[i];
-                if (token == "1" || string.Equals(token, "true", StringComparison.OrdinalIgnoreCase))
-                {
-                    values[i] = true;
-                }
-                else if (token == "0" || string.Equals(token, "false", StringComparison.OrdinalIgnoreCase))
-                {
-                    values[i] = false;
-                }
-                else
-                {
-                    error = "第 " + (i + 1) + " 个值不是 0/1：" + token;
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        /// <summary>
-        /// 字写入值：十进制或 0x 前缀十六进制，多个用空格或逗号分隔。
-        /// </summary>
-        private static bool TryParseWords(string text, out short[] values, out string error)
-        {
-            values = null;
-            error = null;
-
-            string[] parts = SplitValues(text);
-            if (parts.Length == 0)
-            {
-                error = "请输入写入值，例如 100 或 100,200";
-                return false;
-            }
-
-            values = new short[parts.Length];
-            for (int i = 0; i < parts.Length; i++)
-            {
-                string token = parts[i];
-                long value;
-                bool ok = token.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
-                    ? long.TryParse(token.Substring(2), System.Globalization.NumberStyles.HexNumber, null, out value)
-                    : long.TryParse(token, out value);
-
-                if (!ok || value < short.MinValue || value > ushort.MaxValue)
-                {
-                    error = "第 " + (i + 1) + " 个值超出 16 位范围：" + token;
-                    return false;
-                }
-
-                values[i] = unchecked((short)value);
-            }
-            return true;
-        }
-
-        /// <summary>按逗号 / 空格 / 分号把一串数值拆成若干段。</summary>
-        private static string[] SplitValues(string text)
-        {
-            if (string.IsNullOrEmpty(text))
-            {
-                return new string[0];
-            }
-
-            return text.Split(new char[] { ' ', ',', '\t', ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-        }
-
-        /// <summary>位数组转成可显示的 0/1 串。</summary>
-        private static string DescribeBits(PlcAddress address, bool[] values)
-        {
-            if (values == null || values.Length == 0)
-            {
-                return "没有数据";
-            }
-
-            var builder = new StringBuilder();
-            builder.AppendLine(AddressTextParser.Format(address) + " 起 " + values.Length + " 点（按位）");
-
-            int on = 0;
-            for (int i = 0; i < values.Length; i++)
-            {
-                builder.Append(values[i] ? "1" : "0");
-                builder.Append(i % 8 == 7 ? "  " : " ");
-                if (values[i]) { on++; }
-            }
-
-            builder.AppendLine();
-            builder.AppendLine();
-            builder.Append("共 " + values.Length + " 点，其中 " + on + " 点为 1");
-            return builder.ToString();
-        }
-
-        /// <summary>字数组转成逗号分隔的十进制串。</summary>
-        private static string DescribeWords(PlcAddress address, short[] values)
-        {
-            if (values == null || values.Length == 0)
-            {
-                return "没有数据";
-            }
-
-            var builder = new StringBuilder();
-            builder.AppendLine(AddressTextParser.Format(address) + " 起 " + values.Length + " 字（按字）");
-
-            var hex = new StringBuilder();
-            for (int i = 0; i < values.Length; i++)
-            {
-                builder.Append(values[i]);
-                builder.Append(i % 16 == 15 ? "  " : ", ");
-                hex.Append(((ushort)values[i]).ToString("X4"));
-                hex.Append(i % 16 == 15 ? "  " : " ");
-            }
-
-            builder.AppendLine();
-            builder.AppendLine();
-            builder.AppendLine("HEX: " + hex.ToString().TrimEnd());
-            return builder.ToString();
         }
 
         #endregion
@@ -483,17 +214,9 @@ namespace PlcTest.View.Forms
         /// <summary>按连接状态与忙碌状态刷新按钮可用性。</summary>
         private void RefreshButtons()
         {
-            bool ready = _client.IsConnected;
-            _btnRead.Enabled = ready && _addressPanel.IsValid;
-            _btnWrite.Enabled = ready && _addressPanel.IsValid;
-        }
-
-        /// <summary>切换忙碌态：读写期间禁用按钮，避免重入。</summary>
-        private void SetBusy(bool busy)
-        {
-            _btnRead.Enabled = !busy && _client.IsConnected && _addressPanel.IsValid;
-            _btnWrite.Enabled = !busy && _client.IsConnected && _addressPanel.IsValid;
-            Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
+            bool ready = _workspace.CanOperate;
+            _btnRead.Enabled = _btnWrite.Enabled = ready;
+            Cursor = _workspace.IsBusy ? Cursors.WaitCursor : Cursors.Default;
         }
 
         #endregion

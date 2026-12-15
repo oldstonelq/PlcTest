@@ -18,7 +18,7 @@ namespace PlcTest.View.Controls
     /// <para>
     /// 读取在主线程之外执行：单次读写超时 1 秒，同步调用会把界面卡住；
     /// 但写回控件必须在 UI 线程，所以是「后台读 → BeginInvoke 写」。
-    /// <see cref="PollOnce"/> 是同步版本，只给测试与「立即刷新」按钮用。
+    /// <see cref="PollOnce"/> 是同步版本，只用于本地模拟内存和测试。
     /// </para>
     /// </summary>
     public partial class MonitorGrid : UserControl
@@ -31,6 +31,9 @@ namespace PlcTest.View.Controls
 
         /// <summary>正在读（防止上一次没读完又发起一轮）</summary>
         private bool _polling;
+
+        // 仅 UI 线程递增。行号只在同一版本内有效，暂停或编辑后不得复用旧快照。
+        private volatile int _revision;
 
         /// <summary>下次点「添加」时的建议地址（由宿主的软元件列表决定）</summary>
         private string _lastSuggested = "M0";
@@ -104,6 +107,8 @@ namespace PlcTest.View.Controls
             {
                 if (e.RowIndex >= 0 && e.ColumnIndex != ColValue && e.ColumnIndex != ColStatus)
                 {
+                    _revision++;
+                    _grid.Rows[e.RowIndex].Cells[ColValue].Value = string.Empty;
                     ValidateRow(e.RowIndex);
                 }
             };
@@ -125,7 +130,9 @@ namespace PlcTest.View.Controls
             _timer.Tick += (s, e) => PollAsync();
 
             // 用户按 Delete 键删行也要跟着刷新按钮状态
-            _grid.RowsRemoved += (s, e) => UpdateButtonState();
+            _grid.RowsAdded += (s, e) => _revision++;
+            _grid.RowsRemoved += (s, e) => { _revision++; UpdateButtonState(); };
+            _grid.Sorted += (s, e) => _revision++;
 
             UpdateButtonState();
         }
@@ -242,6 +249,7 @@ namespace PlcTest.View.Controls
                 return;
             }
 
+            _revision++;
             _timer.Enabled = running;
             _btnPause.Text = running ? "暂停" : "开始";
 
@@ -279,8 +287,7 @@ namespace PlcTest.View.Controls
         }
 
         /// <summary>
-        /// 同步刷新一轮：在调用线程上直接读完并写回。测试和「立即刷新」用，
-        /// 自动刷新走 <see cref="PollAsync"/>，不阻塞界面。
+        /// 同步刷新本地模拟值，并使尚未回填的旧轮次失效。远程刷新走 <see cref="PollAsync"/>。
         /// </summary>
         public void PollOnce()
         {
@@ -289,9 +296,11 @@ namespace PlcTest.View.Controls
                 return;
             }
 
-            for (int i = 0; i < _grid.Rows.Count; i++)
+            int revision = ++_revision;
+            for (int i = 0; i < _grid.Rows.Count && revision == _revision; i++)
             {
-                ApplyOne(i, ReadRow(i));
+                var result = ReadRow(i);
+                if (revision == _revision) ApplyOne(i, result);
             }
         }
 
@@ -305,7 +314,10 @@ namespace PlcTest.View.Controls
                 return;
             }
 
-            // 先在 UI 线程把「这一轮要读什么」定下来，后台线程只做解析 + 读 + 取值
+            // 后台只接触地址快照和读取委托，不访问控件或切换到新连接。
+            int revision = _revision;
+            var reader = Reader;
+            var capability = Capability;
             var jobs = new List<KeyValuePair<int, PlcAddress>>();
             for (int i = 0; i < _grid.Rows.Count; i++)
             {
@@ -332,18 +344,23 @@ namespace PlcTest.View.Controls
                 var results = new List<KeyValuePair<int, MonitorReadResult>>(jobs.Count);
                 foreach (var job in jobs)
                 {
-                    results.Add(new KeyValuePair<int, MonitorReadResult>(job.Key, Read(job.Value)));
+                    if (revision != _revision) break;
+                    results.Add(new KeyValuePair<int, MonitorReadResult>(job.Key, Read(reader, job.Value)));
                 }
 
                 try
                 {
                     BeginInvoke((Action)(() =>
                     {
-                        foreach (var item in results)
+                        try
                         {
-                            ApplyOne(item.Key, item.Value);
+                            foreach (var item in results)
+                            {
+                                if (IsDisposed || revision != _revision || Reader != reader || Capability != capability) break;
+                                ApplyOne(item.Key, item.Value);
+                            }
                         }
-                        _polling = false;
+                        finally { _polling = false; }
                     }));
                 }
                 catch (ObjectDisposedException) { _polling = false; }
@@ -362,15 +379,14 @@ namespace PlcTest.View.Controls
             {
                 return MonitorReadResult.Fail(error);
             }
-            return Read(address);
+            return Read(Reader, address);
         }
 
         /// <summary>调一次读取委托，异常在这里兜住，统一转成失败结果。</summary>
-        private MonitorReadResult Read(PlcAddress address)
+        private static MonitorReadResult Read(Func<PlcAddress, MonitorReadResult> reader, PlcAddress address)
         {
             try
             {
-                Func<PlcAddress, MonitorReadResult> reader = Reader;
                 return reader == null ? MonitorReadResult.Fail("未连接") : reader(address);
             }
             catch (Exception ex)

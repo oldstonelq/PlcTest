@@ -101,6 +101,7 @@ namespace PlcTest.SmokeTest
             TestTcpFraming();
             TestAddressLayout();
             TestWriteProgress();
+            TestWorkspaceOperations();
 
             Console.WriteLine();
             Console.WriteLine(_failed == 0 ? "全部通过" : $"失败 {_failed} 项");
