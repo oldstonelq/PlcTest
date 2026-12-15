@@ -66,6 +66,7 @@
   | `PlcServerBuilder` | `IServerCommunication` + `object` | `IS7ServerProtocol` → `S7PlcServer`；`IOmronFinsServerProtocol` → `OmronFinsServer`；`IModbusServerProtocol` → `InovancePlcServer`（带机型）；`IServerProtocol` → `MelsecPlcServer` |
 
   判断依据是**接口/能力**，不是厂商枚举：新增一个需要特殊客户端的厂商，只要它的协议实现对应接口即可。窗体只传一个枚举，新增协议改 3 处（枚举 + Builder 的 case + 软元件表）。
+- **完整事务**：同一客户端从地址校验、分段、组包到收发、校验响应和解析均串行执行。监视和手动读写不会互相覆盖事务号。
 - **组合收敛**：`CommunicationPlcClient` 用同一个类承担连接、断开、心跳重连与 8 个读写的「拼包 → 发送 → 解析」骨架；通讯对象与协议实现由构造函数注入。欧姆龙与西门子只重写 `Connect()` 插入各自握手，不复制 8 个方法。
 - **帧定界归协议**：`IPlcClientProtocol.GetResponseFrameLength` / `IServerProtocol.GetRequestFrameLength`（及 Modbus / FINS / S7 的对应成员）决定「这一帧多长」。判不出时返回 -1，才回退到「空闲 60 ms 判据」。这套「凑齐一帧」的逻辑只有一份：`Client/ClientCommunication/ResponseFrameAssembler.cs`，TCP 与串口各自只实现 `IFrameTransport` 三个成员。
 - **位/字只有一处真相**：能不能按位/按字访问由协议声明（`IPlcClientProtocol.GetAreaAccess`），客户端按方法语义（`ReadBit`/`ReadWord`）归一化地址标志，不再维护「D 为字、其余为位」这类客户端侧规则。

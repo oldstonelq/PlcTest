@@ -95,6 +95,7 @@ namespace PlcTest.SmokeTest
             TestConnectSettingsForm();
             TestAddressNormalization();
             TestErrorModel();
+            TestClientTransactions();
 
             Console.WriteLine();
             Console.WriteLine(_failed == 0 ? "全部通过" : $"失败 {_failed} 项");
