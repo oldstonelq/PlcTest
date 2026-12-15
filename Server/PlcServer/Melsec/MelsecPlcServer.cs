@@ -11,7 +11,7 @@ namespace PlcTest.Server.PlcServer.Melsec
     /// 寄存器表、读写分发、批量请求处理都在这里；帧结构的差异（1E/3E/4E、二进制/ASCII）
     /// 全部交给注入的 <see cref="IServerProtocol"/>。
     /// </summary>
-    public class MelsecPlcServer : PlcServerBase
+    public class MelsecPlcServer : PlcServerBase, IRegisterTable
     {
         /// <summary>
         /// 模拟PLC内存访问锁
@@ -399,28 +399,25 @@ namespace PlcTest.Server.PlcServer.Melsec
         }
 
         #region 辅助方法（供UI层使用）
-        /// <summary>
-        /// 获取指定区域已建立的寄存器数量（位表优先）
-        /// </summary>
-        public override int GetRegisterCount(MemoryArea area)
+        public bool RemovesValues => true;
+
+        public bool ContainsRegister(PlcAddress address)
+            => address != null && (address.IsBit ? BitTable(address.Area).ContainsKey(address.Address)
+                : WordTable(address.Area).ContainsKey(address.Address));
+
+        public bool TryAddRegister(PlcAddress address)
+            => address != null && address.Address >= 0 && (address.IsBit ? BitTable(address.Area).TryAdd(address.Address, false)
+                : WordTable(address.Area).TryAdd(address.Address, 0));
+
+        public int GetRegisterCount(MemoryArea area)
         {
-            ConcurrentDictionary<int, bool> bits;
-            if (_bitTables.TryGetValue(area, out bits) && bits.Count > 0)
-            {
-                return bits.Count;
-            }
-            ConcurrentDictionary<int, short> words;
-            if (_wordTables.TryGetValue(area, out words))
-            {
-                return words.Count;
-            }
-            return 0;
+            return BitTable(area).Count + WordTable(area).Count;
         }
 
         /// <summary>
         /// 检查指定地址在该区域的位表或字表中是否存在
         /// </summary>
-        public override bool ContainsRegister(MemoryArea area, int address)
+        public bool ContainsRegister(MemoryArea area, int address)
         {
             ConcurrentDictionary<int, bool> bits;
             if (_bitTables.TryGetValue(area, out bits) && bits.ContainsKey(address))
@@ -434,7 +431,7 @@ namespace PlcTest.Server.PlcServer.Melsec
         /// <summary>
         /// 尝试添加寄存器（位表与字表各加一个初始值）
         /// </summary>
-        public override bool TryAddRegister(MemoryArea area, int address)
+        public bool TryAddRegister(MemoryArea area, int address)
         {
             if (address < 0)
             {
@@ -448,7 +445,7 @@ namespace PlcTest.Server.PlcServer.Melsec
         /// <summary>
         /// 删除指定区域登记的全部地址（位表与字表），不是清零
         /// </summary>
-        public override void RemoveAllRegisters(MemoryArea area)
+        public void RemoveAllRegisters(MemoryArea area)
         {
             ConcurrentDictionary<int, bool> bits;
             if (_bitTables.TryGetValue(area, out bits))
@@ -474,7 +471,7 @@ namespace PlcTest.Server.PlcServer.Melsec
 
             // 只改已存在的地址：用索引器直接赋值会把区间内的地址"顺手创建"出来，
             // 地址集合一变，界面行数和 GetRegisterCount 都跟着漂
-            int end = start + length;
+            long end = (long)start + length;
             ConcurrentDictionary<int, bool> bits;
             if (_bitTables.TryGetValue(area, out bits))
             {

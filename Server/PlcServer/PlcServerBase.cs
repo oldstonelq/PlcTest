@@ -14,7 +14,7 @@ namespace PlcTest.Server.PlcServer
     /// 上次「ClearAll 只清三菱和欧姆龙」就是这类分叉的后果。
     /// </para>
     /// </summary>
-    public abstract class PlcServerBase : IPlcServer, IRegisterTable
+    public abstract class PlcServerBase : IPlcServer, IRegisterInitializer
     {
         /// <summary>服务端通讯实现</summary>
         private readonly IServerCommunication _comm;
@@ -150,34 +150,11 @@ namespace PlcTest.Server.PlcServer
         /// <summary>写字数组。</summary>
         public abstract Result<bool> WriteWordArray(PlcAddress address, short[] values);
 
-        /// <summary>指定区域已建立的寄存器数量。</summary>
-        public abstract int GetRegisterCount(MemoryArea area);
-
-        /// <summary>指定地址是否已建立。</summary>
-        public abstract bool ContainsRegister(MemoryArea area, int address);
-
-        /// <summary>建立地址（值初始化为 0/false），已存在时返回 false。</summary>
-        public abstract bool TryAddRegister(MemoryArea area, int address);
-
-        /// <summary>移除区域内的全部地址（值随之消失）。</summary>
-        public abstract void RemoveAllRegisters(MemoryArea area);
-
         /// <summary>把区间内的值清零，地址保留。</summary>
         public abstract void ResetRegisterValues(MemoryArea area, int start, int length);
 
         /// <summary>把整个区域的值清零，地址保留。</summary>
         public abstract void ResetAllRegisterValues(MemoryArea area);
-
-        /// <summary>
-        /// 按完整地址建立寄存器。默认忽略块号、转调 <see cref="TryAddRegister(MemoryArea,int)"/>：
-        /// 地址里的 DbNumber 只有 S7 的 DB 区（以及欧姆龙的 EM bank）才有意义，
-        /// 其余协议的实现不必为此多写一份。
-        /// </summary>
-        /// <param name="address">完整地址</param>
-        public virtual bool TryAddRegister(PlcAddress address)
-        {
-            return address != null && TryAddRegister(address.Area, address.Address);
-        }
 
         /// <summary>按完整地址清零区间。默认忽略块号，转调三元组版本。</summary>
         /// <param name="address">完整地址</param>

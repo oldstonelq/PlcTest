@@ -2,7 +2,11 @@ using PlcTest.Client.ClientProtocolManagement.Inovance;
 using PlcTest.Client.PlcClient;
 using PlcTest.Models;
 using PlcTest.Protocols;
+using PlcTest.Services;
 using PlcTest.Server.PlcServer.Inovance;
+using PlcTest.Server.PlcServer.Omron;
+using PlcTest.Server.ServerInterface;
+using PlcTest.Server.ServerProtocolManagement.Omron;
 using PlcTest.Server.PlcServer.Siemens;
 using PlcTest.Server.ServerProtocolManagement.Inovance;
 using PlcTest.Server.ServerProtocolManagement.Siemens;
@@ -16,6 +20,7 @@ namespace PlcTest.SmokeTest
         {
             var wire = new LoopbackServerCommunication();
             var server = new InovancePlcServer(wire, new InovanceModbusTcpServerProtocol());
+            Check("汇川预分配内存不暴露可移除的登记表", !(server is IRegisterTable), "");
             var client = new CommunicationPlcClient(new ServerBackedClientCommunication(wire),
                 new InovanceModbusTcpClientProtocol());
             var narrow = PlcAddress.Word(MemoryArea.CN, 100);
@@ -55,10 +60,46 @@ namespace PlcTest.SmokeTest
 
             var s7 = new S7PlcServer(new LoopbackServerCommunication(), new SiemensS71200ServerProtocol());
             var db1 = PlcAddress.Word(MemoryArea.DB, 0, 1);
+            var db2 = PlcAddress.Word(MemoryArea.DB, 0, 2);
             var second = AddressLayout.For(s7).Advance(db1, 1);
             Check("连续 DB 字推进两字节且保留块号", second.Address == 2 && second.DbNumber == 1, "");
             Check("S7 超长区间不会溢出到有效地址", !s7.ReadWordArray(PlcAddress.Word(MemoryArea.M, 4, null, int.MaxValue)).IsSuccess
                 && !s7.TryAddRegister(MemoryArea.M, int.MaxValue), "");
+            Check("S7 相同偏移按 DB 号分别登记", s7.TryAddRegister(db1) && s7.TryAddRegister(db2)
+                && s7.GetRegisterCount(MemoryArea.DB) == 2, "");
+            s7.WriteWord(db1, 321);
+            s7.WriteWord(db2, 123);
+            var registers = new RegisterService(s7);
+            var range = PlcAddress.Word(MemoryArea.DB, 0, 1, 2);
+            Check("完整地址查询与登记保留 DB 和字节偏移", registers.Register(range).Data == 1
+                && s7.ContainsRegister(db1) && s7.ContainsRegister(db2) && s7.ContainsRegister(second)
+                && !s7.ContainsRegister(PlcAddress.Word(MemoryArea.DB, 1, 1)), "");
+            s7.WriteWord(db2, -1);
+            Check("DB1 填充两字，DB2 不变", registers.FillRandom(range).Data == 2 && s7.ReadWord(db2).Data == -1, "");
+            s7.WriteWord(db1, -1);
+            Check("DB2 只填已登记字，DB1 不变", registers.FillRandom(PlcAddress.Word(MemoryArea.DB, 0, 2, 2)).Data == 1
+                && s7.ReadWord(db2).Data >= 0 && s7.ReadWord(db1).Data == -1, "");
+            s7.WriteWord(db1, 321);
+            s7.WriteWord(db2, 123);
+            s7.RemoveAllRegisters(MemoryArea.DB);
+            Check("S7 取消登记不清除 DB 内存", s7.GetRegisterCount(MemoryArea.DB) == 0
+                && s7.ReadWord(db1).Data == 321 && s7.ReadWord(db2).Data == 123, "");
+            Check("S7 重登记不能偷偷清零", s7.TryAddRegister(db1) && s7.ReadWord(db1).Data == 321, "");
+            s7.ResetAllRegisterValues(MemoryArea.DB);
+            Check("S7 整区清零包含未登记的块并保留登记", s7.ReadWord(db2).Data == 0
+                && s7.ReadWord(db1).Data == 0 && s7.GetRegisterCount(MemoryArea.DB) == 1, "");
+            s7.WriteWord(db1, -1);
+            s7.ResetRegisterValues(PlcAddress.Bit(MemoryArea.DB, 0, 1), 1);
+            Check("S7 位清零保留相邻位和字节", s7.ReadWord(db1).Data == unchecked((short)0xFEFF), "");
+            var fins = new OmronFinsServer(new LoopbackServerCommunication(), new OmronFinsTcpServerProtocol());
+            var bank1 = PlcAddress.Word(MemoryArea.EM, 5, 1);
+            var bank2 = PlcAddress.Word(MemoryArea.EM, 5, 2);
+            Check("EM 分存储体登记同一偏移", fins.TryAddRegister(bank1) && fins.TryAddRegister(bank2)
+                && fins.GetRegisterCount(MemoryArea.EM) == 2, "");
+            fins.WriteWord(bank1, 7);
+            fins.WriteWord(bank2, 9);
+            fins.ResetRegisterValues(bank1, 1);
+            Check("EM 区间清零不跨存储体", fins.ReadWord(bank1).Data == 0 && fins.ReadWord(bank2).Data == 9, "");
         }
     }
 }

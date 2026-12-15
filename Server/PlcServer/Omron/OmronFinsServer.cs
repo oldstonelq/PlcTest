@@ -13,7 +13,7 @@ namespace PlcTest.Server.PlcServer.Omron
     /// 内部按「区域 + EM 存储体」存放位表与字表，区码解析复用客户端的
     /// <see cref="OmronFinsDeviceCatalog"/>，因此客户端认得的软元件服务端都模拟。
     /// </summary>
-    public class OmronFinsServer : PlcServerBase
+    public class OmronFinsServer : PlcServerBase, IRegisterTable
     {
         /// <summary>FINS 协议实现</summary>
         private readonly IOmronFinsServerProtocol _protocol;
@@ -216,7 +216,9 @@ namespace PlcTest.Server.PlcServer.Omron
         /// <summary>区域 + bank 合成登记表的 key，避免不同 bank 互相覆盖。</summary>
         private static int TableKey(MemoryArea memoryArea, int? dbNumber)
         {
-            int bank = dbNumber.HasValue ? (dbNumber.Value & 0xFF) : 0xFF;
+            int bank = memoryArea == MemoryArea.EM ? dbNumber ?? 0 : 0xFF;
+            if (memoryArea == MemoryArea.EM && (bank < 0 || bank > OmronFinsDeviceCatalog.MaxEmBank))
+                throw new ArgumentOutOfRangeException(nameof(dbNumber));
             return ((int)memoryArea << 8) | bank;
         }
 
@@ -379,7 +381,7 @@ namespace PlcTest.Server.PlcServer.Omron
         #region 寄存器表
 
         /// <inheritdoc/>
-        public override int GetRegisterCount(MemoryArea area)
+        public int GetRegisterCount(MemoryArea area)
         {
             int total = 0;
             foreach (var pair in _bitTables)
@@ -394,7 +396,39 @@ namespace PlcTest.Server.PlcServer.Omron
         }
 
         /// <inheritdoc/>
-        public override bool ContainsRegister(MemoryArea area, int address)
+        public bool RemovesValues => true;
+
+        public bool ContainsRegister(PlcAddress address)
+        {
+            if (address == null) return false;
+            int key = TableKey(address.Area, address.DbNumber);
+            return address.IsBit ? _bitTables.TryGetValue(key, out var bits) && bits.ContainsKey(address.Address)
+                : _wordTables.TryGetValue(key, out var words) && words.ContainsKey(address.Address);
+        }
+
+        public bool TryAddRegister(PlcAddress address)
+        {
+            if (address == null || address.Address < 0) return false;
+            int key = TableKey(address.Area, address.DbNumber);
+            return address.IsBit
+                ? _bitTables.GetOrAdd(key, k => new ConcurrentDictionary<int, bool>()).TryAdd(address.Address, false)
+                : _wordTables.GetOrAdd(key, k => new ConcurrentDictionary<int, short>()).TryAdd(address.Address, 0);
+        }
+
+        public override void ResetRegisterValues(PlcAddress address, int length)
+        {
+            if (address == null || length <= 0) return;
+            int key = TableKey(address.Area, address.DbNumber);
+            long end = (long)address.Address + length;
+            if (address.IsBit && _bitTables.TryGetValue(key, out var bits))
+                foreach (int index in bits.Keys)
+                    if (index >= address.Address && index < end) bits[index] = false;
+            if (!address.IsBit && _wordTables.TryGetValue(key, out var words))
+                foreach (int index in words.Keys)
+                    if (index >= address.Address && index < end) words[index] = 0;
+        }
+
+        public bool ContainsRegister(MemoryArea area, int address)
         {
             foreach (var pair in _bitTables)
             {
@@ -408,7 +442,7 @@ namespace PlcTest.Server.PlcServer.Omron
         }
 
         /// <inheritdoc/>
-        public override bool TryAddRegister(MemoryArea area, int address)
+        public bool TryAddRegister(MemoryArea area, int address)
         {
             if (address < 0) return false;
 
@@ -420,7 +454,7 @@ namespace PlcTest.Server.PlcServer.Omron
         }
 
         /// <inheritdoc/>
-        public override void RemoveAllRegisters(MemoryArea area)
+        public void RemoveAllRegisters(MemoryArea area)
         {
             foreach (var pair in _bitTables)
             {
@@ -438,7 +472,7 @@ namespace PlcTest.Server.PlcServer.Omron
             if (length <= 0) return;
 
             // 只改已存在的地址，别用索引器把区间内的地址顺手创建出来
-            int end = start + length;
+            long end = (long)start + length;
             foreach (var pair in _bitTables)
             {
                 if ((pair.Key >> 8) != (int)area) continue;

@@ -1,6 +1,7 @@
 using PlcTest.Models;
 using PlcTest.Protocols;
 using PlcTest.Server.ServerInterface;
+using PlcTest.Services;
 using PlcTest.View.Controls;
 using PlcTest.View.Support;
 using System;
@@ -22,7 +23,7 @@ namespace PlcTest.View.Forms
     /// 三种「清」的区别在界面上要能分清（这是之前的界面踩过的坑）：
     /// <list type="bullet">
     /// <item><b>清零区间 / 全部清零</b>：只把值置 0，<b>地址保留</b>，客户端仍能读到；</item>
-    /// <item><b>移除区域</b>：把地址从模拟表里删掉，客户端再访问该地址就会报「地址不存在」。</item>
+    /// <item>移除记录或仅取消登记取决于模拟器的实际能力，均不改变访问权限。</item>
     /// </list>
     /// </para>
     /// </summary>
@@ -30,14 +31,11 @@ namespace PlcTest.View.Forms
     {
         /// <summary>服务端实例</summary>
         private IPlcServer _server;
-        /// <summary>服务端的地址登记表；协议不支持登记时为 null</summary>
-        private IRegisterTable _registerTable;
+        private RegisterService _registers;
         /// <summary>协议能力快照</summary>
         private ProtocolCapability _capability;
         /// <summary>当前生效的协议私有选项的显示文本，空串表示该协议没有可配项</summary>
         private string _optionText;
-        /// <summary>「随机填充」按钮用的随机数源</summary>
-        private readonly Random _random = new Random();
 
         /// <summary>上次从左侧列表选中的软元件区域</summary>
         private MemoryArea? _lastAreaPicked;
@@ -92,7 +90,7 @@ namespace PlcTest.View.Forms
             ClientSize = ScreenFit.Fit(ClientSize);
 
             _server = server;
-            _registerTable = server as IRegisterTable;
+            _registers = new RegisterService(server);
             _capability = ProtocolCapability.FromServer(server, protocol);
             _optionText = (options ?? new ProtocolOptions()).Describe(ProtocolOptionCatalog.ForServer(protocol));
 
@@ -123,11 +121,10 @@ namespace PlcTest.View.Forms
 
             _detail.Rebuild(_monitor.Items);
 
-            // 没有模拟寄存器表的服务端，把提示文案换成说明而不是让人点了才弹窗
-            if (_registerTable == null)
-            {
-                _registerHint.Text = "该服务端不维护模拟寄存器表";
-            }
+            _btnInit.Text = "登记区间";
+            _btnRemoveArea.Text = _registers.Registry?.RemovesValues == true ? "删除记录" : "取消登记";
+            _registerHint.Text = _registers.Registry == null ? "固定内存，无需登记" : _registers.Registry.RemovesValues
+                ? "删除记录也会删除值，清零保留记录" : "取消登记不清零，整区清零包含未登记内存";
 
             _lstAreas.SelectedIndexChanged += (s, e) => OnAreaPicked();
             _addressPanel.AddressChanged += (s, e) => RefreshButtons();
@@ -193,153 +190,59 @@ namespace PlcTest.View.Forms
 
         #region 寄存器操作
 
-        /// <summary>
-        /// 把地址栏指定的区间注册进模拟表（可重复调用，已存在的地址不会重复添加）。
-        /// </summary>
-        /// <summary>
-        /// 复制地址、只改偏移。DB 区的块号在 <see cref="PlcAddress.DbNumber"/> 里，
-        /// 逐个注册时必须带上，否则每个地址都会落到 0 号块。
-        /// </summary>
-        private static PlcAddress WithOffset(PlcAddress address, int offset)
-        {
-            return address.IsBit
-                ? PlcAddress.Bit(address.Area, offset, address.DbNumber)
-                : PlcAddress.Word(address.Area, offset, address.DbNumber);
-        }
-
-        /// <summary>按当前区域把起始地址与长度恢复成默认值。</summary>
         private void InitializeRange()
         {
-            if (!RequireRegisters(out PlcAddress address))
-            {
-                return;
-            }
-
-            int added = 0;
-            for (int i = address.Address; i < address.Address + address.Length; i++)
-            {
-                // 必须带上 DbNumber：S7 的 DB1.DBW0 与 DB2.DBW0 是两块内存，
-                // 用 (area, address) 注册会把它们合并到同一块（等于只有 0 号块生效）
-                if (_registerTable.TryAddRegister(WithOffset(address, i)))
-                {
-                    added++;
-                }
-            }
-
-            _frameLog.Append(string.Format("已初始化 {0} 起 {1} 个地址（新增 {2} 个）",
-                AddressTextParser.Format(address), address.Length, added));
+            if (!RequireRegisters(out PlcAddress address) || _registers.Registry == null) return;
+            var result = _registers.Register(address);
+            _frameLog.Append(result.IsSuccess ? $"{AddressTextParser.Format(address)} 起新增登记 {result.Data} 项" : result.ErrorMsg);
             _monitor.PollOnce();
         }
 
-        /// <summary>
-        /// 只把区间内的值置 0，地址保留——客户端仍然能读到 0，而不是"地址不存在"。
-        /// </summary>
         private void ResetRange()
         {
-            if (!RequireRegisters(out PlcAddress address))
-            {
-                return;
-            }
-
-            _registerTable.ResetRegisterValues(address, address.Length);
-            _frameLog.Append(string.Format("{0} 起 {1} 个地址已清零（地址保留）",
-                AddressTextParser.Format(address), address.Length));
+            if (!RequireRegisters(out PlcAddress address) || _registers.Initializer == null) return;
+            _registers.Initializer.ResetRegisterValues(address, address.Length);
+            _frameLog.Append($"{AddressTextParser.Format(address)} 起 {address.Length} 点已清零（登记保留）");
             _monitor.PollOnce();
         }
 
-        /// <summary>把当前区域的寄存器全部清零（服务端调试用的「清场」）。</summary>
         private void ResetAll()
         {
-            if (!RequireRegisters(out PlcAddress address))
-            {
-                return;
-            }
-
-            _registerTable.ResetAllRegisterValues(address.Area);
-            _frameLog.Append(address.Area + " 区域全部地址已清零（地址保留）");
+            if (!RequireRegisters(out PlcAddress address) || _registers.Initializer == null) return;
+            _registers.Initializer.ResetAllRegisterValues(address.Area);
+            _frameLog.Append(address.Area + " 区域全部内存已清零（登记保留）");
             _monitor.PollOnce();
         }
 
-        /// <summary>
-        /// 删掉整片区域的地址。这是破坏性操作，先确认——之后客户端访问会报地址不存在。
-        /// </summary>
         private void RemoveArea()
         {
-            if (!RequireRegisters(out PlcAddress address))
-            {
-                return;
-            }
-
-            if (MessageBox.Show(
-                    "将把 " + address.Area + " 区域的模拟地址全部删除，之后客户端访问该区域会报地址不存在。要继续吗？",
-                    "移除区域", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
-            {
-                return;
-            }
-
-            _registerTable.RemoveAllRegisters(address.Area);
-            _frameLog.Append(address.Area + " 区域的模拟地址已全部移除");
+            if (!RequireRegisters(out PlcAddress address) || _registers.Registry == null) return;
+            string effect = _registers.Registry.RemovesValues
+                ? "删除全部记录和值，未写入前读回默认值" : "取消全部登记，保留内存值";
+            string message = address.Area + " 区域：" + effect;
+            if (MessageBox.Show(message + "。要继续吗？", _btnRemoveArea.Text,
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            _registers.Registry.RemoveAllRegisters(address.Area);
+            _frameLog.Append(message);
             _monitor.PollOnce();
         }
 
-        /// <summary>
-        /// 给区间内的模拟寄存器填随机值，用来观察客户端侧的变化（波形、报警、数值刷新）。
-        /// </summary>
         private void FillRandom()
         {
-            if (!RequireRegisters(out PlcAddress address))
-            {
-                return;
-            }
-
-            bool isBit = _addressPanel.Kind == AddressValueKind.Bit
-                && _addressPanel.Address != null
-                && _addressPanel.Address.IsBit;
-
-            for (int i = 0; i < address.Length; i++)
-            {
-                int offset = address.Address + i;
-                if (!_registerTable.ContainsRegister(address.Area, offset))
-                {
-                    continue;
-                }
-
-                if (isBit)
-                {
-                    _server.WriteBit(PlcAddress.Bit(address.Area, offset), _random.Next(2) == 1);
-                }
-                else
-                {
-                    _server.WriteWord(PlcAddress.Word(address.Area, offset), (short)_random.Next(0, 1000));
-                }
-            }
-
-            _frameLog.Append(string.Format("{0}{1} 起 {2} 个地址已随机填充", address.Area, address.Address, address.Length));
+            if (!RequireRegisters(out PlcAddress address)) return;
+            var result = _registers.FillRandom(address);
+            _frameLog.Append(result.IsSuccess
+                ? $"{AddressTextParser.Format(address)} 起已填充 {result.Data}/{address.Length} 点" : result.ErrorMsg);
             _monitor.PollOnce();
         }
 
-        /// <summary>
-        /// 寄存器操作的前置校验：需要地址有效 + 服务端实现了 IRegisterTable。
-        /// </summary>
         private bool RequireRegisters(out PlcAddress address)
         {
-            address = null;
-
-            if (_registerTable == null)
-            {
-                MessageBox.Show("当前服务端不维护模拟寄存器表，无法执行该操作", "提示");
-                return false;
-            }
-
-            if (!_addressPanel.IsValid)
-            {
-                MessageBox.Show("地址不可用：" + (_addressPanel.ErrorMessage ?? "请先输入地址"), "提示");
-                return false;
-            }
-
             address = _addressPanel.Address;
-            address.Length = _addressPanel.Length;
-            return true;
+            string error = _addressPanel.IsValid ? _registers.Validate(address) : _addressPanel.ErrorMessage ?? "请先输入地址";
+            if (error == null) return true;
+            MessageBox.Show("地址不可用：" + error, "提示");
+            return false;
         }
 
         #endregion
@@ -644,17 +547,11 @@ namespace PlcTest.View.Forms
         /// <summary>按连接状态与忙碌状态刷新按钮可用性。</summary>
         private void RefreshButtons()
         {
-            bool ready = _server.ServerIsOpen && _registerTable != null;
-            bool addressOk = _addressPanel.IsValid;
-
-            _btnInit.Enabled = ready && addressOk;
-            _btnResetRange.Enabled = ready && addressOk;
-            _btnResetAll.Enabled = ready && addressOk;
-            _btnRemoveArea.Enabled = ready && addressOk;
-            _btnRandom.Enabled = ready && addressOk;
-
-            _btnRead.Enabled = _server.ServerIsOpen && addressOk;
-            _btnWrite.Enabled = _server.ServerIsOpen && addressOk;
+            bool ready = _server.ServerIsOpen && _addressPanel.IsValid;
+            _btnRead.Enabled = _btnWrite.Enabled = ready;
+            _btnInit.Enabled = _btnRemoveArea.Enabled = ready && _registers.Registry != null;
+            _btnResetRange.Enabled = _btnResetAll.Enabled = ready && _registers.Initializer != null;
+            _btnRandom.Enabled = ready;
         }
 
         /// <summary>切换忙碌态：读写期间禁用按钮，避免重入。</summary>

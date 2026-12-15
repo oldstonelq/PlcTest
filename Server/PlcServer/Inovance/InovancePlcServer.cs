@@ -249,51 +249,8 @@ namespace PlcTest.Server.PlcServer.Inovance
 
         #endregion
 
-        #region 寄存器表
+        #region 模拟内存清零
 
-        /// <summary>
-        /// 该区域在当前机型下的编号上限；不支持的软元件返回 -1。
-        /// </summary>
-        private int GetMaxIndex(MemoryArea area)
-        {
-            InovanceDeviceSpec spec;
-            if (!InovanceDeviceCatalog.Contains(area, CpuModel))
-                return -1;
-            spec = InovanceDeviceCatalog.Get(area, CpuModel);
-            return spec.GetMaxIndex(CpuModel);
-        }
-
-        /// <inheritdoc/>
-        public override int GetRegisterCount(MemoryArea area)
-        {
-            int maxIndex = GetMaxIndex(area);
-            return maxIndex >= 0 ? maxIndex + 1 : 0;
-        }
-
-        /// <inheritdoc/>
-        public override bool ContainsRegister(MemoryArea area, int address)
-        {
-            int maxIndex = GetMaxIndex(area);
-            return maxIndex >= 0 && address >= 0 && address <= maxIndex;
-        }
-
-        /// <inheritdoc/>
-        public override bool TryAddRegister(MemoryArea area, int address)
-        {
-            return ContainsRegister(area, address);
-        }
-
-        /// <summary>
-        /// 汇川服务端按「整片地址空间一直有效」建模，不像三菱/欧姆龙那样维护地址登记表，
-        /// 因此没有地址可删。这里退化为把该区域的值全部清零——界面读数会归零，
-        /// 但客户端仍能访问（不会报「地址不存在」）。
-        /// </summary>
-        public override void RemoveAllRegisters(MemoryArea area)
-        {
-            ResetAllRegisterValues(area);
-        }
-
-        /// <inheritdoc/>
         public override void ResetRegisterValues(MemoryArea area, int start, int length)
         {
             var address = new PlcAddress(area, start, false, null, length);

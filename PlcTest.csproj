@@ -102,6 +102,7 @@
     <Compile Include="Client\ClientInterface\IS7SessionProtocol.cs" />
     <Compile Include="Client\ClientInterface\IDataFormatConfigurable.cs" />
     <Compile Include="Models\CommFrame.cs" />
+    <Compile Include="Services\RegisterService.cs" />
     <Compile Include="Models\Enums.cs" />
     <Compile Include="Models\DataFormat.cs" />
     <Compile Include="Models\DeviceAreaInfo.cs" />

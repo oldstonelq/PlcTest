@@ -19,7 +19,7 @@ namespace PlcTest.Server.PlcServer.Siemens
     /// （分帧靠 TPKT 长度，Setup 的 PDU 直接回显请求值）。
     /// </para>
     /// </summary>
-    public class S7PlcServer : PlcServerBase, IAddressLayoutProvider
+    public class S7PlcServer : PlcServerBase, IAddressLayoutProvider, IRegisterTable
     {
         AddressLayout IAddressLayoutProvider.Layout { get; } = AddressLayout.ByteMemory(AreaSize);
 
@@ -524,143 +524,76 @@ namespace PlcTest.Server.PlcServer.Siemens
 
         #endregion
 
-        #region IRegisterTable（界面用）
+        #region 登记与清零
 
-        /// <summary>
-        /// 按「区域 + 地址」加入模拟表。没有块号的签名对 DB 区无效——
-        /// DB 必须带块号调用 <see cref="TryAddRegister(PlcAddress)"/>，否则存到哪一块无从判断。
-        /// </summary>
-        public override bool TryAddRegister(MemoryArea area, int address)
+        public bool RemovesValues => false;
+
+        public bool TryAddRegister(MemoryArea area, int address) => TryAddRegister(PlcAddress.Word(area, address));
+        public bool ContainsRegister(MemoryArea area, int address) => ContainsRegister(PlcAddress.Word(area, address));
+
+        // 位以起始字节登记，字以起始字节的补码登记，避免同一偏移的两种视图混淆。
+        private static int Entry(PlcAddress address) => address.IsBit ? address.Address : ~address.Address;
+        private static int Block(PlcAddress address) => address.Area == MemoryArea.DB ? address.DbNumber ?? 0 : 0;
+
+        public bool TryAddRegister(PlcAddress address)
         {
-            return TryAddRegister(area, 0, address);
+            if (address == null || AddressLayout.S7.Validate(address, AreaSize - 1) != null
+                || BufferOf(address.Area, Block(address)) == null) return false;
+            var table = _registered.GetOrAdd(TableKey(address.Area, Block(address)), key => new ConcurrentDictionary<int, byte>());
+            return table.TryAdd(Entry(address), 0);
         }
 
-        /// <summary>
-        /// 按完整地址加入模拟表。DB 区用 <c>address.DbNumber</c> 决定是哪一块，其余区域忽略块号。
-        /// </summary>
-        public override bool TryAddRegister(PlcAddress address)
+        public bool ContainsRegister(PlcAddress address)
         {
-            return address != null && TryAddRegister(address.Area, address.DbNumber ?? 0, address.Address);
+            return address != null && AddressLayout.S7.Validate(address, AreaSize - 1) == null
+                && _registered.TryGetValue(TableKey(address.Area, Block(address)), out var table)
+                && table.ContainsKey(Entry(address));
         }
 
-        /// <summary>登记一个字地址；越界或编号非法时返回 false。</summary>
-        private bool TryAddRegister(MemoryArea area, int dbNumber, int address)
-        {
-            byte[] buffer = BufferOf(area, dbNumber);
-            // address 是**字节偏移**（与 ReadWord/WriteWord 同口径），不是字编号：
-            // 写成 address*2 会让界面初始化 D100 实际清到字节 200，读 MW100 时看到的还是旧值
-            if (buffer == null || address < 0 || (long)address + 1 >= buffer.Length)
-            {
-                return false;
-            }
-
-            var table = _registered.GetOrAdd(
-                TableKey(area, dbNumber), key => new ConcurrentDictionary<int, byte>());
-            if (!table.TryAdd(address, 0))
-            {
-                return false;
-            }
-
-            lock (_memoryLock)
-            {
-                buffer[address] = 0;
-                buffer[address + 1] = 0;
-            }
-            return true;
-        }
-
-        /// <summary>已登记的字地址数量。DB 区按块汇总，所以是「所有 DB 块加起来的行数」。</summary>
-        public override int GetRegisterCount(MemoryArea area)
+        public int GetRegisterCount(MemoryArea area)
         {
             int total = 0;
-            foreach (KeyValuePair<int, ConcurrentDictionary<int, byte>> pair in _registered)
-            {
-                if ((pair.Key >> 16) == (int)area)
-                {
-                    total += pair.Value.Count;
-                }
-            }
+            foreach (var pair in _registered)
+                if ((pair.Key >> 16) == (int)area) total += pair.Value.Count;
             return total;
         }
 
-        /// <summary>该字地址是否已登记。无块号的签名对 DB 区按 0 号块查，实际总是不存在。</summary>
-        public override bool ContainsRegister(MemoryArea area, int address)
+        public void RemoveAllRegisters(MemoryArea area)
         {
-            return ContainsRegister(area, 0, address);
+            foreach (int key in _registered.Keys)
+                if ((key >> 16) == (int)area) _registered.TryRemove(key, out _);
         }
 
-        /// <summary>该字地址是否已登记（界面「已初始化」视图用）。</summary>
-        private bool ContainsRegister(MemoryArea area, int dbNumber, int address)
-        {
-            ConcurrentDictionary<int, byte> table;
-            return _registered.TryGetValue(TableKey(area, dbNumber), out table)
-                && table.ContainsKey(address);
-        }
-
-        /// <summary>移除整个区域的登记（DB 区会清掉所有块），不动内存数据。</summary>
-        public override void RemoveAllRegisters(MemoryArea area)
-        {
-            foreach (int key in new List<int>(_registered.Keys))
-            {
-                if ((key >> 16) == (int)area)
-                {
-                    ConcurrentDictionary<int, byte> removed;
-                    _registered.TryRemove(key, out removed);
-                }
-            }
-        }
-
-        /// <summary>按「区域 + 起始 + 长度」清零。无块号的签名对 DB 区按 0 号块处理（即无效）。</summary>
         public override void ResetRegisterValues(MemoryArea area, int start, int length)
-        {
-            ResetRegisterValues(area, 0, start, length);
-        }
+            => ResetRegisterValues(PlcAddress.Word(area, start), length);
 
-        /// <summary>按完整地址清零区间：DB 区用 <c>address.DbNumber</c> 定位块。</summary>
         public override void ResetRegisterValues(PlcAddress address, int length)
         {
-            if (address != null)
-            {
-                ResetRegisterValues(address.Area, address.DbNumber ?? 0, address.Address, length);
-            }
-        }
-
-        /// <summary>把一段已登记地址的值清零。</summary>
-        private void ResetRegisterValues(MemoryArea area, int dbNumber, int start, int length)
-        {
-            byte[] buffer = BufferOf(area, dbNumber);
-            if (buffer == null || start < 0 || length <= 0)
-            {
-                return;
-            }
-
-            int byteCount = length * 2;
-            if (start + byteCount > buffer.Length)
-            {
-                return;
-            }
-
+            if (address == null || length <= 0) return;
+            var range = AddressLayout.S7.Advance(address, 0, length);
+            if (AddressLayout.S7.Validate(range, AreaSize - 1) != null) return;
+            var buffer = BufferOf(range.Area, Block(range));
+            if (buffer == null) return;
             lock (_memoryLock)
             {
-                Array.Clear(buffer, start, byteCount);
+                int bytes = range.IsBit ? length / 8 : length * 2;
+                Array.Clear(buffer, range.Address, bytes);
+                if (range.IsBit && length % 8 != 0)
+                    buffer[range.Address + bytes] &= (byte)(0xFF << (length % 8));
             }
         }
 
-        /// <summary>把该区域已登记的字全部清零（DB 区覆盖所有块），地址保留。</summary>
         public override void ResetAllRegisterValues(MemoryArea area)
         {
-            foreach (KeyValuePair<int, ConcurrentDictionary<int, byte>> pair in _registered)
+            lock (_memoryLock)
             {
-                if ((pair.Key >> 16) != (int)area)
+                if (area == MemoryArea.DB)
                 {
-                    continue;
+                    foreach (var block in _dbBlocks.Values) Array.Clear(block, 0, block.Length);
+                    return;
                 }
-
-                int dbNumber = pair.Key & 0xFFFF;
-                foreach (int address in pair.Value.Keys)
-                {
-                    ResetRegisterValues(area, dbNumber, address, 1);
-                }
+                var buffer = BufferOf(area, 0);
+                if (buffer != null) Array.Clear(buffer, 0, buffer.Length);
             }
         }
 

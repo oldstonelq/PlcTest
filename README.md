@@ -51,7 +51,7 @@
 | 服务端 · 通讯协议 | `IServerProtocol` / `IModbusServerProtocol` / `IOmronFinsServerProtocol` / `IS7ServerProtocol` | 三菱 6 个（1E/3E/4E × Binary/ASCII）+ 汇川 2 个（Modbus TCP/RTU 从站）+ 欧姆龙 FINS + 西门子 S7 | **帧定界**、解析请求、构建响应（含结束码 / 异常码 / S7 数据项错误）、声明支持的软元件区域 |
 | 服务端 · 设备 | `IPlcServer` + `PlcServerBase` | `MelsecPlcServer`、`InovancePlcServer`、`OmronFinsServer`、`S7PlcServer` | 回应读写请求。**启停、客户端计数、通讯日志、收帧异常兜底都在 `PlcServerBase`**，子类只实现 `HandleFrame` 与寄存器存储 |
 | 共享 · 软元件表 | — | `Protocols/` 下 4 份 catalog（三菱 3E4E / 三菱 1E / 汇川 / 欧姆龙）+ `DeviceAreaInfoProvider` | 软元件代码、编号范围、位/字能力、名称与 Modbus/FINS 编址的**唯一真相**，Client 与 Server 都向下查 |
-| 服务端 · 寄存器表 | `IRegisterTable` | 上述四个服务端 | 模拟寄存器的增删查改与清零 |
+| 服务端 · 模拟内存 | `IRegisterInitializer` / `IRegisterRegistry` | 四个服务端都支持清零；三菱、欧姆龙、西门子还支持登记 | 登记与清零相互独立，组合接口为 `IRegisterTable` |
 
 **服务端协议为什么分成四族接口而不是一个基接口**：`IServerProtocol`（MC 的结束码）/ `IModbusServerProtocol`（功能码 + 异常码）/ `IOmronFinsServerProtocol`（FINS 结束代码）/ `IS7ServerProtocol`（S7 头的错误类/错误码 + 按项的数据项）响应结构本质不同，硬塞进一个基接口只会到处判空。所以 `PlcServerBuilder` 的协议字段是 `object`，`Build()` 用 `is` 分派——这是刻意的，与客户端「一个 `IPlcClientProtocol` 通吃」的情况不同。
 
@@ -81,7 +81,7 @@
   - 事件不带 `Event` 后缀、也不带 `On` 前缀，用「发生过什么」的过去式：`MessageLogged` / `FrameLogged` / `DataReceived`。`OnXxx` 只留给订阅方的事件处理方法。
   - 返回 `bool` 且用 `out` 带结果的方法一律 `TryXxx`（`TryParseCotpConnectResponse` / `TryParseHandshakeResponse`），不再写 `bool ParseXxx`。
   - 局部变量用驼峰、说清是什么，不再用 `mData` / `mReStr` / `mPen` 这类匈牙利前缀，也不再写 `Data` / `Command` / `Length` 这种大写的临时变量（会和类型、属性撞名）。
-  - 名字要能区分**删地址**与**清零**：`RemoveAllRegisters`（删地址，客户端再访问会报地址不存在）对 `ResetAllRegisterValues`（地址保留、值置回初始值）。这两个方法曾经分别叫 `ClearRegisters` / `ResetAllRegisterValues`，`Clear` 太容易被理解成清零。
+  - 区分**取消登记**与**清零**：`RemoveAllRegisters` 是否同时删除值取决于 `RemovesValues`；`ResetAllRegisterValues` 保留登记。
   - 文件名与类名大小写一致，`csproj` 的 `<Compile Include>` 与磁盘逐字符一致（Windows 不报错，换大小写敏感的文件系统直接编译失败）。
 
 ## 协议支持
@@ -142,7 +142,8 @@
 
 ### 服务端的公共约定
 
-- **「清空地址」与「清零值」是两件事**：`ClearRegisters` 移除地址本身（`GetRegisterCount` 变 0，界面表格随之清空）；`ResetRegisterValues` / `ResetAllRegisterValues` 只把值改回 0，**地址集合不变**。界面上的「清零区间 / 全部清零」走后者，「移除区域」走前者。三菱与欧姆龙原先把 `ResetAllRegisterValues` 实现成 `ClearRegisters`，点「ClearAll」后整个表格会消失；汇川的 `CN` 有两段地址，按基地址清会漏掉 32 位段（`C200–C255` @ `0xF700`），现在按 catalog 的地址段逐段清。
+- **登记不是访问权限**：三菱、欧姆龙移除登记时一起删除值，之后读取有效但未登记的地址返回默认值；S7 只取消登记，保留内存。汇川是固定地址空间，不支持登记和移除，工作台禁用相应操作。所有模拟器都支持区间和整区清零，清零不删除登记。
+- **带块号的操作**：查询、登记、随机填充和区间清零传完整 `PlcAddress`，区分位/字和 DB 块或 EM bank。S7 连续字以两字节推进，位登记按字节分组，区间清零只影响指定的位。
 - **位与字是否联动，三家不同**：三菱/汇川/欧姆龙每条区域各存一张位表与一张字表，**同一区域既能按位又能按字时两张表互不联动**（如三菱 M）——这是模拟器为了简单做的取舍，不是真实 PLC 的行为。西门子必须联动：`MB100` / `MW100` / `M100.0` 是同一片字节内存的不同视图，所以 `S7PlcServer` 用字节数组存储，位读写走掩码。
 - **越界一律明确报错**：汇川回异常码 02、欧姆龙回 `0x1103`、S7 回数据项 `0x05`。不做「越界读返回全 0 且报成功」——那样客户端拿到半真半假的数据，还以为 PLC 里就是 0。
 - **帧定界**：各族协议实现 `GetRequestFrameLength`，MC 1E 写请求也按点数和位/字类型计算帧长。
@@ -349,6 +350,7 @@ PLCClient/
 │  ├─ PlcServer/                   PlcServerBase（公共骨架）+ 四个模拟服务
 │  │                               Melsec / Inovance / Omron / Siemens
 │  └─ PlcServerBuilder.cs          服务端建造者（结构同客户端 Builder，Build 按接口分派）
+├─ Services/                       RegisterService（登记与填充）
 ├─ Tests/PlcTest.SmokeTest/        控制台回归测试，包含本机 TCP 和 WinForms 测试
 ├─ View/                           界面层，按「是不是可视控件」分三个目录
 │  ├─ Forms/                       MainForm / ConnectSettingsForm / PlcWorkspaceForm / PlcServerWorkspaceForm
@@ -413,12 +415,12 @@ dotnet build .\PLCTest.slnx -c Release
 ### 待做
 
 - [ ] 西门子 S7**上真机验证**（M / X / Y / DB 区读写、两次握手、错误码分支）。已验证的只有「按公开报文样本逐字节核对」与自建服务端回环；另见下方暂缓项中的外部基准验证
-- [ ] **三菱 / 欧姆龙服务端缺地址上限校验**：两家的 `TryAddRegister` 都只判 `address < 0`，而 `D` 的上限 11135、欧姆龙各区范围都写在 catalog 里——客户端 `GetMaxIndex` 用了，服务端完全没用。后果：界面能注册 `D999999`，客户端也读得到，读回 0 且报成功，会掩盖**客户端越界访问**的 bug。汇川已经做对了（`TryResolve` + 批量长度校验），照它补即可。**成本不在判断本身**：`MelsecPlcServer` 是 6 个 MC 协议共用一个类，而 `IServerProtocol` 没暴露 `GetMaxIndex`
+- [ ] **三菱 / 欧姆龙服务端的本地地址上限**：`TryAddRegister` 仍需按具体协议和位/字类型检查目录上限。欧姆龙网络请求已有范围校验，本地登记尚未复用；三菱 6 种协议共用 `MelsecPlcServer`，需要区分 1E 与 3E/4E 的范围。
 - [ ] **S7 多变量的数据项偶数字节对齐**：标准要求多变量各数据项从偶数偏移开始（奇数长度的项后面补 `0x00`）。当前实现客户端与服务端都是「紧挨着拼、紧挨着读」，两边自洽但与规范不一致——**含奇数长度项（如 3 位、1 字节）的多变量请求在真机上会错位**。参考文档 §2.2 与 `Document/Siemens` 里的 Data Item 说明
 - [ ] 汇川 32 位计数器的界面展示：读写和清零已按点数换算，监视值仍是两个 16 位元素，尚未按 `DataFormat` 合并显示为一个 32 位值。
 - [ ] 汇川 M 区分段：H3U 的 M 是 `M0–M7679` + `M8000–M8511`，中间 7680–7999 是空洞；`GetMaxIndex` 只能表达单一下限，目前按 8511 放行，空洞内地址不拦
 - [ ] 3E / 4E 的软元件范围按**基本型 QCPU**建模（`D` 到 11135、`X` 到 0x7FF）。官方手册还给出「高性能型 / 过程 / 冗余 / QnA CPU」（126 页，`D` 到 12287、`X` 到 0x1FFF）和「通用型 QCPU / LCPU」（127 页）两套更大的范围；若实际连这些机型，超出的合法地址会被误拦（不会读错，只是保守拒绝）
-- [ ] 欧姆龙 EM bank 的界面预建：`TryAddRegister` 只能建 `bank = 0xFF` 的地址，界面无法为 bank≠0 预建寄存器。可以照 S7 的做法（`PlcAddress` 带 `DbNumber` 的重载）补，优先级低
+- [ ] 欧姆龙 EM bank 的界面输入：完整地址 API 已能按 `DbNumber` 登记不同 bank；地址栏尚无专门的 EM bank 输入语法。
 - [ ] 位视图目前把 0/1 放进「值」列，若要更紧凑（单独位格）需要按视图动态显隐列
 - [ ] `btn_Trigger` 触发按钮还没有事件实现
 - [ ] **UDP 通讯**：目前只有 TCP 与串口（`CommunicationType` 只有 `Tcp` / `Serial`，通讯实现也只有 `TcpClientCommunication` / `SerialPortClientCommunication` 与 `TcpServerCommunication` / `SerialServerCommunication`）。客户端要新增 `UdpClientCommunication`，把同步的「发出去 → 收一帧」改成「发出去 → 等来源地址匹配的响应」；服务端要新增 `UdpServerCommunication`，`ClientCount` / `IClientSession` 都得按远端 endpoint 模拟。
@@ -426,7 +428,6 @@ dotnet build .\PLCTest.slnx -c Release
   协议侧：只有**欧姆龙 FINS/UDP** 是官方支持的（FINS 命令帧与传输无关，换 UDP 即可），Modbus 也有设备提供 UDP 封装；三菱 MC 与西门子 TPKT 是 TCP-only，界面要按传输过滤协议。
 - [ ] 界面提示语改中文（当前是 `Please Check ...` 这类英文）
 - [ ] 用真实 PLC / 客户端做一次真机联调（本轮改造只做了编译 + 冒烟验证）
-- [ ] **汇川服务端的「移除区域」是退化的**：`InovancePlcServer.RemoveAllRegisters` 实际调用 `ResetAllRegisterValues`——汇川按「整片地址空间一直有效」建模，没有地址登记表可删，所以客户端之后仍能读到（读到 0），不会像三菱/欧姆龙那样报「地址不存在」。界面按钮与日志文案目前按「已移除」提示，与行为不符。要么按三菱那样引入地址登记表，要么让界面按服务端能力禁用该按钮
 
 > 汇川 T256–T511 只支持触点不是缺陷：手册 9.4.3 与 9.7 两处口径一致，寄存器编址只到 `T0~T255`。`TN` 上限 255、`TS` 上限 511 与手册一致。
 
