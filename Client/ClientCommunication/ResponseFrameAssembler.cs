@@ -1,5 +1,5 @@
 using PlcTest.Client.ClientInterface;
-using System;
+using PlcTest.Protocols;
 using System.Threading;
 
 namespace PlcTest.Client.ClientCommunication
@@ -15,7 +15,7 @@ namespace PlcTest.Client.ClientCommunication
     internal static class ResponseFrameAssembler
     {
         /// <summary>
-        /// 接收缓冲区最大长度（PLC 报文 4 KB 足够）
+        /// 串口默认缓冲区大小
         /// </summary>
         internal const int MaxBufferLength = 4096;
 
@@ -29,98 +29,23 @@ namespace PlcTest.Client.ClientCommunication
         /// </summary>
         private const int MaxIdleRounds = 3;
 
-        /// <summary>
-        /// 读取一帧完整响应。
-        /// </summary>
-        /// <param name="request">已下发的请求报文，供帧长解析器判断响应形态</param>
-        /// <param name="resolver">响应帧长度解析器；为 null 或返回非法值时回退空闲判据</param>
-        /// <param name="transport">具体传输层（TCP / 串口）</param>
-        /// <returns>已按帧长截断的响应报文</returns>
-        internal static byte[] ReadFrame(byte[] request, ResponseFrameLengthResolver resolver, IFrameTransport transport)
+        internal static byte[] ReadFrame(byte[] request, ResponseFrameLengthResolver resolver,
+            IFrameTransport transport, StreamFrameBuffer buffer = null)
         {
-            byte[] buffer = new byte[MaxBufferLength];
-
-            // 首段阻塞读取：一条一问一答的响应至少要有 1 字节，读不到说明设备没回
-            int total = transport.Read(buffer, 0, buffer.Length, true);
-            if (total <= 0)
-            {
-                throw new Exception(transport.EmptyResponseMessage);
-            }
-
-            int frameLength = ResolveFrameLength(resolver, request, buffer, total);
-
-            if (frameLength > 0)
-            {
-                // 按协议长度读满，不再靠「静默 60 ms」猜
-                while (total < frameLength)
-                {
-                    int read = transport.Read(buffer, total, frameLength - total, false);
-                    if (read <= 0)
-                    {
-                        throw new Exception(transport.EmptyResponseMessage);
-                    }
-
-                    total += read;
-                }
-
-                // 一问一答模式下不应多收；多出来的一律截掉，避免污染解析
-                if (total > frameLength)
-                {
-                    total = frameLength;
-                }
-            }
-            else
-            {
-                // 回退：连续 MaxIdleRounds 次没有新数据即认为一帧收全
-                int idleRounds = 0;
-                while (total < buffer.Length && idleRounds < MaxIdleRounds)
-                {
-                    if (transport.HasPendingData)
-                    {
-                        int read = transport.Read(buffer, total, buffer.Length - total, false);
-                        if (read <= 0)
-                        {
-                            break;
-                        }
-
-                        total += read;
-                        idleRounds = 0;
-                        continue;
-                    }
-
-                    Thread.Sleep(IdleWaitMs);
-                    idleRounds++;
-                }
-            }
-
-            byte[] result = new byte[total];
-            Array.Copy(buffer, result, total);
-            return result;
+            var frames = buffer ?? new StreamFrameBuffer();
+            var frame = frames.ReadFrame(
+                (bytes, count) => resolver == null ? -1 : resolver(request, bytes, count),
+                (bytes, offset, count) => transport.Read(bytes, offset, count, offset == 0),
+                () => WaitForMore(transport));
+            if (frame == null) throw new System.IO.EndOfStreamException(transport.EmptyResponseMessage);
+            return frame;
         }
 
-        /// <summary>
-        /// 解析帧长：解析器缺失、抛异常，或给出的长度超过缓冲区，都视为「判不出」（返回 -1）。
-        /// </summary>
-        private static int ResolveFrameLength(ResponseFrameLengthResolver resolver, byte[] request, byte[] buffer, int available)
+        private static bool WaitForMore(IFrameTransport transport)
         {
-            if (resolver == null)
-            {
-                return -1;
-            }
-
-            int frameLength;
-            try
-            {
-                frameLength = resolver(request, buffer, available);
-            }
-            catch
-            {
-                // 头部不足时解析器可能越界抛异常，交回空闲判据兜底即可
-                return -1;
-            }
-
-            // 协议给出的长度超出缓冲上限，视为判定不可信
-            return frameLength > buffer.Length ? -1 : frameLength;
+            for (int i = 0; i < MaxIdleRounds && !transport.HasPendingData; i++)
+                Thread.Sleep(IdleWaitMs);
+            return transport.HasPendingData;
         }
     }
 

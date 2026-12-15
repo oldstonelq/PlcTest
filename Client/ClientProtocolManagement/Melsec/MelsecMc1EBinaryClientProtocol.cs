@@ -59,10 +59,9 @@ namespace PlcTest.Client.ClientProtocolManagement.Melsec
             int points = request[10] | (request[11] << 8);
             // 1E 二进制响应头 = 副头部(1) + 结束代码(1)，共 2 字节（手册 6.2 节：正常 80H 00H）
             // 结束代码为 5BH（异常响应）时，后面还有 2 字节错误信息、且没有数据区：80H 5BH 12H 00H
-            if (buffer != null && available >= 2 && buffer[1] == 0x5B)
-            {
-                return 4;
-            }
+            if (buffer == null || available < 2) return 0;
+            if (buffer[1] == 0x5B) return 4;
+            if (buffer[1] != 0) return 2;
 
             switch (request[0])
             {

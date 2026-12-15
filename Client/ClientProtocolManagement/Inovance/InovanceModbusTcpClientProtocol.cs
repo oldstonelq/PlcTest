@@ -87,8 +87,9 @@ namespace PlcTest.Client.ClientProtocolManagement.Inovance
         /// </summary>
         public int GetResponseFrameLength(byte[] request, byte[] buffer, int available)
         {
-            if (buffer == null || available < 6) return -1;
-            return 6 + ((buffer[4] << 8) | buffer[5]);
+            if (buffer == null || available < 6) return 0;
+            int length = (buffer[4] << 8) | buffer[5];
+            return length >= 2 && length <= 254 ? 6 + length : -2;
         }
         /// <summary>
         /// 写入位数据转Byte数组

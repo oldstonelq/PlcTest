@@ -82,7 +82,7 @@ namespace PlcTest.Client.ClientProtocolManagement.Inovance
         /// </summary>
         public int GetResponseFrameLength(byte[] request, byte[] buffer, int available)
         {
-            if (buffer == null || available < 3) return -1;
+            if (buffer == null || available < 3) return 0;
             if ((buffer[1] & 0x80) != 0) return 5;
             if (request == null || request.Length < 2) return -1;
             switch (request[1])

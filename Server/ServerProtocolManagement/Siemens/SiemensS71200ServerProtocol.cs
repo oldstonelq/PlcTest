@@ -81,7 +81,7 @@ namespace PlcTest.Server.ServerProtocolManagement.Siemens
             }
 
             int length = (buffer[2] << 8) | buffer[3];
-            return length >= S7HeaderOffset ? length : 0;
+            return buffer[0] == 0x03 && length >= S7HeaderOffset ? length : -2;
         }
 
         /// <summary>

@@ -68,7 +68,7 @@
   判断依据是**接口/能力**，不是厂商枚举：新增一个需要特殊客户端的厂商，只要它的协议实现对应接口即可。窗体只传一个枚举，新增协议改 3 处（枚举 + Builder 的 case + 软元件表）。
 - **完整事务**：同一客户端从地址校验、分段、组包到收发、校验响应和解析均串行执行。监视和手动读写不会互相覆盖事务号。
 - **会话就绪**：首次连接和心跳重连共用 `OpenSession()`。S7 重新执行 COTP 和 Setup，FINS 重新分配节点。握手成功前 `IsConnected` 为 `false`，握手失败关闭传输，断开时清除协商状态。
-- **帧定界归协议**：`IPlcClientProtocol.GetResponseFrameLength` / `IServerProtocol.GetRequestFrameLength`（及 Modbus / FINS / S7 的对应成员）决定「这一帧多长」。判不出时返回 -1，才回退到「空闲 60 ms 判据」。这套「凑齐一帧」的逻辑只有一份：`Client/ClientCommunication/ResponseFrameAssembler.cs`，TCP 与串口各自只实现 `IFrameTransport` 三个成员。
+- **TCP 帧定界**：连接独占 `StreamFrameBuffer`。协议判长返回正数时读满一帧，`0` 继续收头，`-1` 才按空闲判断，`-2` 表示非法。合并收到的下一帧留到下次消费，断开时丢弃未完成的帧。
 - **位/字只有一处真相**：能不能按位/按字访问由协议声明（`IPlcClientProtocol.GetAreaAccess`），客户端按方法语义（`ReadBit`/`ReadWord`）归一化地址标志，不再维护「D 为字、其余为位」这类客户端侧规则。
 - **编号上限归协议、越界判断归客户端**：`GetMaxIndex` 只声明「这个区域最大编号多少」（-1 表示不限制），起始点与连续访问末点的越界计算统一在 `CommunicationPlcClient.CheckAddress` 里做，越界返回 `ErrorKind.Validation`，不发给 PLC。
 - **软元件表集中**：四种厂商的软元件代码、位/字能力、编号进制与默认范围都收在 `Protocols/` 的 catalog 里，客户端与服务端查同一份。客户端认得的软元件，服务端就模拟，不会出现「客户端能发、服务端装不认识」。
@@ -145,7 +145,7 @@
 - **「清空地址」与「清零值」是两件事**：`ClearRegisters` 移除地址本身（`GetRegisterCount` 变 0，界面表格随之清空）；`ResetRegisterValues` / `ResetAllRegisterValues` 只把值改回 0，**地址集合不变**。界面上的「清零区间 / 全部清零」走后者，「移除区域」走前者。三菱与欧姆龙原先把 `ResetAllRegisterValues` 实现成 `ClearRegisters`，点「ClearAll」后整个表格会消失；汇川的 `CN` 有两段地址，按基地址清会漏掉 32 位段（`C200–C255` @ `0xF700`），现在按 catalog 的地址段逐段清。
 - **位与字是否联动，三家不同**：三菱/汇川/欧姆龙每条区域各存一张位表与一张字表，**同一区域既能按位又能按字时两张表互不联动**（如三菱 M）——这是模拟器为了简单做的取舍，不是真实 PLC 的行为。西门子必须联动：`MB100` / `MW100` / `M100.0` 是同一片字节内存的不同视图，所以 `S7PlcServer` 用字节数组存储，位读写走掩码。
 - **越界一律明确报错**：汇川回异常码 02、欧姆龙回 `0x1103`、S7 回数据项 `0x05`。不做「越界读返回全 0 且报成功」——那样客户端拿到半真半假的数据，还以为 PLC 里就是 0。
-- **帧定界**：`IServerProtocol.GetRequestFrameLength` / `IModbusServerProtocol.GetRequestFrameLength` / `IS7ServerProtocol.GetRequestFrameLength`（TPKT 长度字段）决定「这一帧读多长」，通讯层不再写死 3E Binary 的 9 字节头；返回 -1（如 MC 1E 的写请求）时回退到 60 ms 空闲判据。
+- **帧定界**：各族协议实现 `GetRequestFrameLength`，MC 1E 写请求也按点数和位/字类型计算帧长。
 
 ## 统一地址模型
 
@@ -230,7 +230,7 @@ using PlcTest.Client;                          // PlcClientBuilder
 using PlcTest.Client.ClientInterface;          // IPlcClient
 
 var client = new PlcClientBuilder()
-    .UseTcp("192.168.1.10", 5000)
+    .UseTcp("127.0.0.1", 5000)                // 对应下方本机模拟服务端
     .UseMelsecMc3EBinary()
     .Build();
 
@@ -281,7 +281,7 @@ var client = new PlcClientBuilder()
 
 串口通讯把 `UseTcp(...)` 换成 `UseSerial("COM3", 9600, Parity.None, 8, StopBits.One)` 即可，协议那一行不动。
 
-> 注意：**串口链路尚未实测**，因此 `ProtocolType` 里所有标签的 `clientSerial` / `serverSerial` 目前都是 `false`，界面不会给出串口入口。1E 与 Modbus RTU 暂以「同样的帧 + TCP 传输」提供（1E 读命令按 12 字节定长，写命令回退 60 ms 空闲判据），不是 Modbus TCP 的 MBAP。API 层（`UseSerial` + 串口协议）不受影响，改标志位即可恢复。
+> 注意：**串口链路尚未实测**。所有协议的 `clientSerial` / `serverSerial` 目前都是 `false`，界面不提供串口入口，但 API 仍可显式使用 `UseSerial`。界面上的 1E 与 Modbus RTU 暂以原帧经 TCP 传输，RTU 透传没有 Modbus TCP 的 MBAP 头。
 
 服务端用对称的 `PlcServerBuilder` 起步：
 
@@ -308,6 +308,7 @@ modbusServer.OpenServer();
 ```
 PLCClient/
 ├─ Protocols/                      软元件表 + 协议元数据（只依赖 Models）
+│  ├─ StreamFrameBuffer.cs         单连接组帧与剩余字节管理
 │  ├─ Melsec3E4EDeviceCatalog.cs   3E/4E 共用：28 种软元件、进制、编号范围
 │  ├─ Melsec1EDeviceCatalog.cs     1E（FX 系列）：12 种，含 FX3G/FX3U 上限
 │  ├─ InovanceDeviceCatalog.cs     汇川：起始地址、地址分段、H3U/Easy 范围
@@ -347,7 +348,7 @@ PLCClient/
 │  ├─ PlcServer/                   PlcServerBase（公共骨架）+ 四个模拟服务
 │  │                               Melsec / Inovance / Omron / Siemens
 │  └─ PlcServerBuilder.cs          服务端建造者（结构同客户端 Builder，Build 按接口分派）
-├─ Tests/PlcTest.SmokeTest/        控制台回归测试，包含WinForms 测试
+├─ Tests/PlcTest.SmokeTest/        控制台回归测试，包含本机 TCP 和 WinForms 测试
 ├─ View/                           界面层，按「是不是可视控件」分三个目录
 │  ├─ Forms/                       MainForm / ConnectSettingsForm / PlcWorkspaceForm / PlcServerWorkspaceForm
 │  ├─ Controls/                    MGroupBox（自绘分组框）/ FrameLogView（报文视图）/
@@ -395,6 +396,8 @@ PLCClient/
 dotnet build .\PLCTest.slnx -c Release
 .\Tests\PlcTest.SmokeTest\bin\Release\net472\PlcTest.SmokeTest.exe
 ```
+
+测试运行时会绑定 `127.0.0.1` 的系统分配端口，并在 STA 线程创建测试窗体。无需外部 PLC；控制台出现 `[FAIL]` 时返回非零退出码。回环只能验证软件两端的行为，不能代替第三方设备或真实串口验证。
 
 覆盖范围：
 

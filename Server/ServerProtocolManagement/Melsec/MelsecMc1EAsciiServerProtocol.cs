@@ -25,22 +25,23 @@ namespace PlcTest.Server.ServerProtocolManagement.Melsec
         /// 验证请求报文头（1E ASCII 无外层头，只校验长度）
         /// </summary>
         /// <summary>
-        /// 1E ASCII 没有长度字段：读请求固定 24 字符；写请求交给空闲判据收帧。
+        /// 1E ASCII 读请求固定 24 字符，写请求按功能码和点数计算数据长度。
         /// </summary>
         public int GetRequestFrameLength(byte[] buffer, int available)
         {
-            if (buffer == null || available < 2)
+            if (buffer == null || available < 24)
             {
                 return 0;
             }
 
             // [0] 站号，[1] 功能码：'0'/'1' 为批量读（固定 24 字符），'2'/'3' 为批量写
             byte func = buffer[1];
-            if (func == (byte)'0' || func == (byte)'1')
-            {
-                return available >= 24 ? 24 : 0;
-            }
-            return -1;
+            if (func == '0' || func == '1') return 24;
+            int swapped;
+            if (!AsciiFrameHelper.TryParseHex(buffer, 20, 4, out swapped)) return -2;
+            int points = (ushort)((swapped << 8) | (swapped >> 8));
+            if (func == '2') return 24 + points;
+            return func == '3' ? 24 + points * 4 : -2;
         }
 
         /// <inheritdoc/>

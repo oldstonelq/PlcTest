@@ -48,9 +48,9 @@ namespace PlcTest.Client.ClientProtocolManagement.Melsec
         /// </summary>
         public int GetResponseFrameLength(byte[] request, byte[] buffer, int available)
         {
-            if (buffer == null || available < 13) return -1;
-            if (buffer[0] != 0xD4 || buffer[1] != 0x00) return -1;
-            return 13 + (buffer[11] | (buffer[12] << 8));
+            if (buffer == null || available < 13) return 0;
+            int length = buffer[11] | (buffer[12] << 8);
+            return buffer[0] == 0xD4 && buffer[1] == 0 && length >= 2 ? 13 + length : -2;
         }
         /// <summary>
         /// 写入位数据转Byte数组

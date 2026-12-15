@@ -37,7 +37,7 @@ namespace PlcTest.Server.ServerProtocolManagement.Melsec
             int bodyLen;
             if (!AsciiFrameHelper.TryParseHex(buffer, 14, 4, out bodyLen) || bodyLen <= 0)
             {
-                return -1;
+                return -2;
             }
             return 18 + bodyLen;
         }

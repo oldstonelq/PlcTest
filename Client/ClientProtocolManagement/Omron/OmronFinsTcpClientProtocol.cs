@@ -126,13 +126,13 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
         {
             if (buffer == null || available < 8)
             {
-                return -1;
+                return 0;
             }
 
             uint length = ReadUInt32BigEndian(buffer, 4);
-            if (length == 0 || length > 0xFFFF)
+            if (length < 8 || length > 0xFFFF || buffer[0] != 'F' || buffer[1] != 'I' || buffer[2] != 'N' || buffer[3] != 'S')
             {
-                return -1;
+                return -2;
             }
             return (int)(8 + length);
         }

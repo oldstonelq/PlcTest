@@ -52,15 +52,15 @@ namespace PlcTest.Client.ClientProtocolManagement.Melsec
         /// </summary>
         public int GetResponseFrameLength(byte[] request, byte[] buffer, int available)
         {
-            if (buffer == null || available < 18) return -1;
-            if (buffer[0] != (byte)'D' || buffer[1] != (byte)'0') return -1;
+            if (buffer == null || available < 18) return 0;
+            if (buffer[0] != (byte)'D' || buffer[1] != (byte)'0') return -2;
             string lengthText = Encoding.ASCII.GetString(buffer, 14, 4);
             ushort bodyLength;
             if (!ushort.TryParse(lengthText, System.Globalization.NumberStyles.HexNumber, null, out bodyLength))
             {
-                return -1;
+                return -2;
             }
-            return 18 + bodyLength;
+            return bodyLength >= 4 ? 18 + bodyLength : -2;
         }
         /// <summary>
         /// 写入位数据转Byte数组

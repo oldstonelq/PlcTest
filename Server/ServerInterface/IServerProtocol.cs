@@ -30,7 +30,7 @@ namespace PlcTest.Server.ServerInterface
         /// <returns>
         /// 大于 0：整帧长度；
         /// 等于 0：头部还不够，需要继续读；
-        /// 小于 0：本协议没有长度字段（如 MC 1E），无法判定，由通讯层回退到空闲判据。
+        /// -1：无法判长，回退到空闲判据；-2：格式错误，不得作为完整帧处理。
         /// </returns>
         int GetRequestFrameLength(byte[] buffer, int available);
 

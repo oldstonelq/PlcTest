@@ -98,6 +98,7 @@ namespace PlcTest.SmokeTest
             TestClientTransactions();
             TestReconnect(true);
             TestReconnect(false);
+            TestTcpFraming();
 
             Console.WriteLine();
             Console.WriteLine(_failed == 0 ? "全部通过" : $"失败 {_failed} 项");
@@ -1944,8 +1945,8 @@ namespace PlcTest.SmokeTest
             Check("响应帧长 = 34（外层长度字段 0x1A）",
                 fins.GetResponseFrameLength(null, okResp, okResp.Length) == 34,
                 fins.GetResponseFrameLength(null, okResp, okResp.Length).ToString());
-            Check("头部不足 8 字节时返回 -1（交给空闲判据）",
-                fins.GetResponseFrameLength(null, new byte[5], 5) == -1, "");
+            Check("头部不足 8 字节时返回 0（继续收头）",
+                fins.GetResponseFrameLength(null, new byte[5], 5) == 0, "");
 
             // ---- 握手 ----
             byte[] hsFrame = fins.BuildHandshakeFrame();
@@ -4371,13 +4372,17 @@ namespace PlcTest.SmokeTest
 
             ResponseFrameLengthResolver throwing = (request, buffer, available) => throw new IndexOutOfRangeException("头部不足");
             var throwingTransport = new FakeFrameTransport(new byte[] { 1, 2, 3, 4, 5 });
-            byte[] byFallback = ResponseFrameAssembler.ReadFrame(new byte[] { 0x01 }, throwing, throwingTransport);
-            Check("解析器抛异常 → 回退空闲判据，不向外抛", byFallback.Length == 5, byFallback.Length.ToString());
+            bool rejected = false;
+            try { ResponseFrameAssembler.ReadFrame(new byte[] { 0x01 }, throwing, throwingTransport); }
+            catch (System.IO.InvalidDataException) { rejected = true; }
+            Check("解析器异常不能被误认为完整帧", rejected, "");
 
             ResponseFrameLengthResolver oversize = (request, buffer, available) => 99999;
             var tooBig = new FakeFrameTransport(new byte[] { 1, 2, 3, 4, 5 });
-            byte[] clamped = ResponseFrameAssembler.ReadFrame(new byte[] { 0x01 }, oversize, tooBig);
-            Check("帧长超出缓冲区 → 判为不可信并回退", clamped.Length == 5, clamped.Length.ToString());
+            rejected = false;
+            try { ResponseFrameAssembler.ReadFrame(new byte[] { 0x01 }, oversize, tooBig); }
+            catch (System.IO.InvalidDataException) { rejected = true; }
+            Check("超限帧不可作为短帧交给业务层", rejected, "");
 
             string emptyMessage = null;
             try

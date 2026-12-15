@@ -113,9 +113,9 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
         /// </summary>
         public int GetResponseFrameLength(byte[] request, byte[] buffer, int available)
         {
-            if (buffer == null || available < 4) return -1;
-            if (buffer[0] != 0x03) return -1;
-            return (buffer[2] << 8) | buffer[3];
+            if (buffer == null || available < 4) return 0;
+            int length = (buffer[2] << 8) | buffer[3];
+            return buffer[0] == 0x03 && length >= 7 ? length : -2;
         }
 
         /// <summary>

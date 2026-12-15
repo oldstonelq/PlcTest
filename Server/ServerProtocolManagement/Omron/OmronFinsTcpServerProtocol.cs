@@ -40,14 +40,14 @@ namespace PlcTest.Server.ServerProtocolManagement.Omron
             }
             if (buffer[0] != 'F' || buffer[1] != 'I' || buffer[2] != 'N' || buffer[3] != 'S')
             {
-                return -1;
+                return -2;
             }
 
             uint length = ((uint)buffer[4] << 24) | ((uint)buffer[5] << 16)
                           | ((uint)buffer[6] << 8) | buffer[7];
-            if (length == 0 || length > 0xFFFF)
+            if (length < 8 || length > 0xFFFF)
             {
-                return -1;
+                return -2;
             }
             return (int)(8 + length);
         }

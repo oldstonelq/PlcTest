@@ -1,5 +1,7 @@
 using PlcTest.Client.ClientInterface;
+using PlcTest.Protocols;
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Net.Sockets;
 using System.Threading;
@@ -20,6 +22,8 @@ namespace PlcTest.Client.ClientCommunication
         /// 网络数据流
         /// </summary>
         private NetworkStream _stream;
+        private StreamFrameBuffer _frames;
+        private readonly Stopwatch _readTimer = new Stopwatch();
         /// <summary>
         /// 收发串行锁：同一连接上"一问一答"必须成对，防止 UI 读线程与按钮写操作交叉
         /// </summary>
@@ -103,6 +107,7 @@ namespace PlcTest.Client.ClientCommunication
                     _tcpClient.EndConnect(pending);
                 }
                 _stream = _tcpClient.GetStream();
+                _frames = new StreamFrameBuffer();
                 _stream.ReadTimeout = ReadWriteTimeout;
                 _stream.WriteTimeout = ReadWriteTimeout;
             }
@@ -133,6 +138,7 @@ namespace PlcTest.Client.ClientCommunication
             finally
             {
                 _stream = null;
+                _frames = null;
                 _tcpClient = null;
             }
         }
@@ -164,6 +170,12 @@ namespace PlcTest.Client.ClientCommunication
 
                 return ReadCompleteResponse(sendData, responseLengthResolver);
             }
+            catch
+            {
+                // 半帧、超时后无法确定后续响应属于哪次请求，必须丢弃这条连接。
+                DisconnectServer();
+                throw;
+            }
             finally
             {
                 _ioLock.Release();
@@ -176,7 +188,8 @@ namespace PlcTest.Client.ClientCommunication
         /// </summary>
         private byte[] ReadCompleteResponse(byte[] request, ResponseFrameLengthResolver resolver)
         {
-            return ResponseFrameAssembler.ReadFrame(request, resolver, this);
+            _readTimer.Restart();
+            return ResponseFrameAssembler.ReadFrame(request, resolver, this, _frames);
         }
         #endregion
 
@@ -188,6 +201,12 @@ namespace PlcTest.Client.ClientCommunication
         {
             try
             {
+                if (ReadWriteTimeout > 0)
+                {
+                    long remaining = ReadWriteTimeout - _readTimer.ElapsedMilliseconds;
+                    if (remaining <= 0) throw new TimeoutException("读取PLC响应超时，帧未收全");
+                    _stream.ReadTimeout = (int)remaining;
+                }
                 return _stream.Read(buffer, offset, count);
             }
             catch (IOException ex)

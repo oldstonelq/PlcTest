@@ -43,7 +43,7 @@ namespace PlcTest.Client.ClientInterface
         /// <param name="request">原始请求报文（MC 1E 这类响应不带长度字段的协议要靠它推算）</param>
         /// <param name="buffer">已收到的响应字节</param>
         /// <param name="available">buffer 中的有效字节数</param>
-        /// <returns>整帧长度；无法判定或前缀不足时返回 -1，调用方回退到空闲判据</returns>
+        /// <returns>正数为整帧长度；0 继续收头；-1 无法判长，按空闲收帧；-2 格式错误。</returns>
         int GetResponseFrameLength(byte[] request, byte[] buffer, int available);
         /// <summary>
         /// 写入位数据转Byte数组
@@ -104,6 +104,6 @@ namespace PlcTest.Client.ClientInterface
     /// <param name="request">原始请求报文</param>
     /// <param name="buffer">已收到的响应字节</param>
     /// <param name="available">buffer 中的有效字节数</param>
-    /// <returns>整帧长度；-1 表示无法判定</returns>
+    /// <returns>正数为整帧长度；0 继续收头；-1 无法判长；-2 格式错误。</returns>
     public delegate int ResponseFrameLengthResolver(byte[] request, byte[] buffer, int available);
 }

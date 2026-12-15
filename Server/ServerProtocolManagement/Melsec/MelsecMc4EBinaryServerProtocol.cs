@@ -37,7 +37,7 @@ namespace PlcTest.Server.ServerProtocolManagement.Melsec
             int bodyLen = buffer[11] | (buffer[12] << 8);
             if (bodyLen <= 0 || bodyLen > 0xFFFF - 13)
             {
-                return -1;
+                return -2;
             }
             return 13 + bodyLen;
         }

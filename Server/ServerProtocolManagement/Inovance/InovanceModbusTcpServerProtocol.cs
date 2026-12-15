@@ -25,7 +25,7 @@ namespace PlcTest.Server.ServerProtocolManagement.Inovance
             int length = (buffer[4] << 8) | buffer[5];
             if (length < 2 || length > MaxPduLength)
             {
-                return -1;
+                return -2;
             }
             return 6 + length;
         }

@@ -49,13 +49,15 @@ namespace PlcTest.Client.ClientProtocolManagement.Melsec
         }
 
         /// <summary>
-        /// 4E ASCII 的响应头长度在现实现里存在 18 字符与 22 字符两种说法
-        /// （<see cref="MelsecMc4EAsciiClientProtocol.BuildCompletePack"/> 按 22 字符构帧，
-        /// 解析却按 18 字符取结束码），无法可靠判定边界，先返回 -1 交给通讯层按空闲判据收帧。
+        /// 本实现的响应头为 18 字符，长度字段包含结束码；请求侧另有 4 字符监视定时器。
         /// </summary>
         public int GetResponseFrameLength(byte[] request, byte[] buffer, int available)
         {
-            return -1;
+            if (buffer == null || available < 18) return 0;
+            if (buffer[0] != 'D' || buffer[1] != '4') return -2;
+            ushort length;
+            return ushort.TryParse(Encoding.ASCII.GetString(buffer, 14, 4),
+                System.Globalization.NumberStyles.HexNumber, null, out length) && length >= 4 ? 18 + length : -2;
         }
         /// <summary>
         /// 写入位数据转Byte数组

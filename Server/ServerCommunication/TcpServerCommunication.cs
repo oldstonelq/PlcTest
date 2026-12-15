@@ -1,5 +1,6 @@
 
 using PlcTest.Server.ServerInterface;
+using PlcTest.Protocols;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -59,8 +60,6 @@ namespace PlcTest.Server.ServerCommunication
         /// </summary>
         public ServerFrameLengthResolver FrameLengthResolver { get; set; }
 
-        /// <summary>探测缓冲大小（足够容纳 MC 1E 的最大写请求）</summary>
-        private const int ProbeBufferSize = 4096;
         /// <summary>协议判不出帧长时的空闲判据（毫秒）</summary>
         private const int IdleTimeoutMs = 60;
 
@@ -274,8 +273,8 @@ namespace PlcTest.Server.ServerCommunication
                     if (client != null && client.Connected)
                     {
                         var session = new TcpClientSession(client);
-                        Task task = ReceiveDataFromClient(session);
                         AddSession(session);
+                        _ = ReceiveDataFromClient(session);
                     }
 
                     // 如果仍在工作，继续接受下一个连接
@@ -299,148 +298,26 @@ namespace PlcTest.Server.ServerCommunication
         {
             return Task.Run(() =>
             {
-                using (var rcvSocket = session.Socket)
+                var socket = session.Socket;
+                var frames = new StreamFrameBuffer();
+                try
                 {
                     while (IsRunning)
                     {
-                        // 按 MC 3E 帧长度读满一整帧，避免半包被截断、粘包被合并
-                        byte[] frame = ReadFrame(rcvSocket);
-                        if (frame == null)
-                        {
-                            break;
-                        }
+                        var resolver = FrameLengthResolver;
+                        byte[] frame = frames.ReadFrame(
+                            (bytes, count) => resolver == null ? -1 : resolver(bytes, count),
+                            (bytes, offset, count) => socket.Receive(bytes, offset, count, SocketFlags.None),
+                            () => socket.Poll(IdleTimeoutMs * 1000, SelectMode.SelectRead));
+                        if (frame == null) break;
                         DataReceived?.Invoke(frame, session);
                     }
-                    RemoveSession(session);
                 }
+                catch (SocketException) { }
+                catch (ObjectDisposedException) { }
+                catch (System.IO.InvalidDataException) { /* 无法同步帧边界，关闭本连接。 */ }
+                finally { RemoveSession(session); }
             });
-        }
-        /// <summary>
-        /// 读取完整的一帧：9 字节请求头中的“请求数据长度”字段决定后续字节数
-        /// </summary>
-        /// <param name="socket">客户端 Socket</param>
-        /// <returns>完整帧；对端关闭或帧非法时返回 null</returns>
-        private byte[] ReadFrame(Socket socket)
-        {
-            byte[] buffer = new byte[ProbeBufferSize];
-            int filled = 0;
-            ServerFrameLengthResolver resolver = FrameLengthResolver;
-
-            while (true)
-            {
-                int total = resolver != null ? resolver(buffer, filled) : -1;
-
-                if (total > 0)
-                {
-                    return ReadExact(socket, buffer, filled, total);
-                }
-
-                // total == 0 表示头部不足，继续读；total < 0 表示协议判不出长度，回退空闲判据
-                if (total < 0 || filled >= buffer.Length)
-                {
-                    return ReadUntilIdle(socket, buffer, filled);
-                }
-
-                int n;
-                try
-                {
-                    n = socket.Receive(buffer, filled, buffer.Length - filled, SocketFlags.None);
-                }
-                catch (SocketException) { return null; }
-                catch (ObjectDisposedException) { return null; }
-                catch (Exception) { return null; }
-
-                if (n <= 0)
-                {
-                    return filled > 0 ? Trim(buffer, filled) : null;
-                }
-                filled += n;
-            }
-        }
-
-        /// <summary>
-        /// 按协议给出的整帧长度把剩余字节读满。
-        /// </summary>
-        private static byte[] ReadExact(Socket socket, byte[] buffer, int filled, int total)
-        {
-            if (total > buffer.Length)
-            {
-                byte[] grown = new byte[total];
-                Array.Copy(buffer, grown, filled);
-                buffer = grown;
-            }
-
-            while (filled < total)
-            {
-                int n;
-                try
-                {
-                    n = socket.Receive(buffer, filled, total - filled, SocketFlags.None);
-                }
-                catch (SocketException) { return null; }
-                catch (ObjectDisposedException) { return null; }
-                catch (Exception) { return null; }
-
-                if (n <= 0)
-                {
-                    return null;
-                }
-                filled += n;
-            }
-
-            return Trim(buffer, total);
-        }
-
-        /// <summary>
-        /// 协议没有长度字段时的兜底：继续收，直到 <see cref="IdleTimeoutMs"/> 内没有新数据为止。
-        /// </summary>
-        private static byte[] ReadUntilIdle(Socket socket, byte[] buffer, int filled)
-        {
-            while (filled < buffer.Length)
-            {
-                bool readable;
-                try
-                {
-                    readable = socket.Poll(IdleTimeoutMs * 1000, SelectMode.SelectRead);
-                }
-                catch
-                {
-                    break;
-                }
-                if (!readable)
-                {
-                    break;
-                }
-
-                int n;
-                try
-                {
-                    n = socket.Receive(buffer, filled, buffer.Length - filled, SocketFlags.None);
-                }
-                catch
-                {
-                    break;
-                }
-                if (n <= 0)
-                {
-                    break;
-                }
-                filled += n;
-            }
-
-            return filled > 0 ? Trim(buffer, filled) : null;
-        }
-
-        /// <summary>去掉字符串首尾空白，空值返回空串。</summary>
-        private static byte[] Trim(byte[] source, int length)
-        {
-            if (length == source.Length)
-            {
-                return source;
-            }
-            byte[] result = new byte[length];
-            Array.Copy(source, result, length);
-            return result;
         }
         /// <summary>
         /// 向指定客户端发送数据

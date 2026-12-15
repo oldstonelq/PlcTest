@@ -10,7 +10,7 @@ namespace PlcTest.Server.ServerInterface
         /// <summary>
         /// 请求帧长解析：收到数据后回调，由协议决定"这一帧还要读多少"。
         /// 返回值语义同 <see cref="IServerProtocol.GetRequestFrameLength"/>：
-        /// &gt;0 整帧长度、=0 头部不足继续读、&lt;0 无法判定（通讯层回退空闲判据）。
+        /// 正数为整帧长度；0 继续收头；-1 无法判长，按空闲收帧；-2 格式错误。
         /// 未设置时通讯层按空闲判据收帧。
         /// </summary>
         ServerFrameLengthResolver FrameLengthResolver { get; set; }
@@ -47,6 +47,6 @@ namespace PlcTest.Server.ServerInterface
     /// </summary>
     /// <param name="buffer">已收到的字节</param>
     /// <param name="available">buffer 中的有效字节数</param>
-    /// <returns>整帧长度；0 表示头部不足需继续读；-1 表示无法判定</returns>
+    /// <returns>正数为整帧长度；0 继续收头；-1 无法判长；-2 格式错误。</returns>
     public delegate int ServerFrameLengthResolver(byte[] buffer, int available);
 }

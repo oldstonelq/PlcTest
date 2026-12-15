@@ -24,22 +24,21 @@ namespace PlcTest.Server.ServerProtocolManagement.Melsec
         /// 验证请求报文头（1E 无外层头，只校验长度与功能码）
         /// </summary>
         /// <summary>
-        /// 1E 二进制没有长度字段：读请求固定 12 字节；写请求的数据长度随点数变化，交给空闲判据收帧。
+        /// 1E 二进制读请求固定 12 字节，写请求按功能码和点数计算数据长度。
         /// </summary>
         public int GetRequestFrameLength(byte[] buffer, int available)
         {
-            if (buffer == null || available < 1)
+            if (buffer == null || available < 12)
             {
                 return 0;
             }
 
             byte subHeader = buffer[0];
             // 0x00 批量位读、0x01 批量字读，帧长固定 12 字节
-            if (subHeader <= 0x01)
-            {
-                return available >= 12 ? 12 : 0;
-            }
-            return -1;
+            if (subHeader <= 0x01) return 12;
+            int points = buffer[10] | (buffer[11] << 8);
+            if (subHeader == 0x02) return 12 + (points + 1) / 2;
+            return subHeader == 0x03 ? 12 + points * 2 : -2;
         }
 
         /// <inheritdoc/>

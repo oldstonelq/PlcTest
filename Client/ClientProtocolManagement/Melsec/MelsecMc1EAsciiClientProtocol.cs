@@ -58,6 +58,8 @@ namespace PlcTest.Client.ClientProtocolManagement.Melsec
         public int GetResponseFrameLength(byte[] request, byte[] buffer, int available)
         {
             if (request == null || request.Length < 24) return -1;
+            if (buffer == null || available < 4) return 0;
+            if ((buffer[2] != 0 && buffer[2] != '0') || (buffer[3] != 0 && buffer[3] != '0')) return 4;
             ushort swapped;
             if (!ushort.TryParse(Encoding.ASCII.GetString(request, 20, 4),
                     System.Globalization.NumberStyles.HexNumber, null, out swapped))
