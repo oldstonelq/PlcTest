@@ -91,6 +91,31 @@ namespace PlcTest.SmokeTest
                     client.FrameLogged -= observe;
                     link.BeforeReply = null;
                 }
+
+                int received = 0;
+                client.FrameLogged += frame =>
+                {
+                    if (frame.Direction == CommFrameDirection.Receive) throw new Exception("observer failed");
+                };
+                client.FrameLogged += frame => { if (frame.Direction == CommFrameDirection.Receive) received++; };
+                var result = client.WriteWord(address, 2345);
+                Check("接收日志异常不改变已完成写入，后续订阅者仍收到帧",
+                    result.IsSuccess && server.ReadWord(address).Data == 2345 && received == 1, result.ErrorMsg);
+                int logged = 0;
+                server.MessageLogged += text => throw new Exception("observer failed");
+                server.MessageLogged += text => logged++;
+                client.MessageLogged += text => throw new Exception("observer failed");
+                var again = client.WriteWord(address, 3456);
+                Check("两端文本日志异常不影响收发", again.IsSuccess && logged >= 2
+                    && server.ReadWord(address).Data == 3456, again.ErrorMsg);
+                client.FrameLogged += frame => { if (frame.HasData) frame.Data[0] ^= 0xff; };
+                server.FrameLogged += frame => { if (frame.HasData) frame.Data[0] ^= 0xff; };
+                var snapshot = client.ReadWord(address);
+                Check("日志数据是快照，不能篡改通讯帧", snapshot.IsSuccess && snapshot.Data == 3456, snapshot.ErrorMsg);
+                link.BeforeReply = () => throw new TimeoutException("测试超时");
+                var timeout = client.ReadWord(address);
+                Check("接收真实超时仍报告传输失败", !timeout.IsSuccess && timeout.Kind == ErrorKind.Transport
+                    && timeout.ErrorMsg.Contains("测试超时"), timeout.ErrorMsg);
             }
             finally { client.Disconnect(); server.CloseServer(); }
         }

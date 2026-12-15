@@ -40,8 +40,10 @@ namespace PlcTest.Models
         /// <summary>产生这条日志的时间（本地时间）</summary>
         public DateTime Time { get; private set; }
 
-        /// <summary>原始报文；纯文本提示时为空数组，永不为 null</summary>
-        public byte[] Data { get; private set; }
+        private readonly byte[] _data;
+
+        /// <summary>原始报文的副本；订阅者修改它不会影响收发、解析或其他订阅者。</summary>
+        public byte[] Data => (byte[])_data.Clone();
 
         /// <summary>
         /// 说明文本。收发帧在未特殊指定时为「发送报文」/「接收报文」，
@@ -52,7 +54,7 @@ namespace PlcTest.Models
         /// <summary>是否带报文（纯文本提示为 false）</summary>
         public bool HasData
         {
-            get { return Data.Length > 0; }
+            get { return _data.Length > 0; }
         }
 
         /// <summary>是否是一条真正的收发帧（不是提示文本）</summary>
@@ -65,7 +67,7 @@ namespace PlcTest.Models
         {
             Direction = direction;
             Time = DateTime.Now;
-            Data = data ?? new byte[0];
+            _data = data == null ? Array.Empty<byte>() : (byte[])data.Clone();
             Caption = string.IsNullOrEmpty(caption)
                 ? (direction == CommFrameDirection.Send ? SendCaption
                     : direction == CommFrameDirection.Receive ? ReceiveCaption
@@ -102,7 +104,7 @@ namespace PlcTest.Models
         /// </summary>
         public string HexWithDash
         {
-            get { return Data.Length == 0 ? string.Empty : BitConverter.ToString(Data); }
+            get { return HasData ? BitConverter.ToString(_data) : string.Empty; }
         }
 
         /// <summary>
@@ -110,7 +112,7 @@ namespace PlcTest.Models
         /// </summary>
         public string HexSpaced
         {
-            get { return Data.Length == 0 ? string.Empty : BitConverter.ToString(Data).Replace('-', ' '); }
+            get { return HexWithDash.Replace('-', ' '); }
         }
 
         /// <summary>
@@ -124,6 +126,21 @@ namespace PlcTest.Models
                 return Caption;
             }
             return Caption + ": " + HexWithDash;
+        }
+
+        internal void Publish(Action<string> messages, Action<CommFrame> frames)
+        {
+            if (messages != null) Notify(messages, ToLogText());
+            if (frames != null) Notify(frames, this);
+        }
+
+        private static void Notify<T>(Action<T> handlers, T item)
+        {
+            foreach (Action<T> handler in handlers.GetInvocationList())
+            {
+                try { handler(item); }
+                catch (Exception) { /* 观察者异常不能改变通讯结果或阻断后续观察者。 */ }
+            }
         }
 
         /// <summary>调试用</summary>

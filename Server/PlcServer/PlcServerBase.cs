@@ -198,7 +198,7 @@ namespace PlcTest.Server.PlcServer
         /// <param name="message">日志内容</param>
         protected void LogComm(string message)
         {
-            RaiseSafe(message, CommFrame.Note(message));
+            CommFrame.Note(message).Publish(MessageLogged, FrameLogged);
         }
 
         /// <summary>
@@ -211,39 +211,7 @@ namespace PlcTest.Server.PlcServer
         protected void LogFrame(bool isSend, byte[] frame, string caption = null)
         {
             CommFrame item = isSend ? CommFrame.Send(frame, caption) : CommFrame.Receive(frame, caption);
-            RaiseSafe(item.ToLogText(), item);
-        }
-
-        /// <summary>
-        /// 两个事件一起抛，任一订阅方抛异常都不影响另一路与报文处理。
-        /// </summary>
-        private void RaiseSafe(string message, CommFrame frame)
-        {
-            Action<string> messageHandler = MessageLogged;
-            if (messageHandler != null)
-            {
-                try
-                {
-                    messageHandler(message);
-                }
-                catch
-                {
-                    // 日志订阅方的异常不能影响报文处理
-                }
-            }
-
-            Action<CommFrame> frameHandler = FrameLogged;
-            if (frameHandler != null)
-            {
-                try
-                {
-                    frameHandler(frame);
-                }
-                catch
-                {
-                    // 同上
-                }
-            }
+            item.Publish(MessageLogged, FrameLogged);
         }
     }
 }

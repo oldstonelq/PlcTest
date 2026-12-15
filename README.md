@@ -66,7 +66,7 @@
   | `PlcServerBuilder` | `IServerCommunication` + `object` | `IS7ServerProtocol` → `S7PlcServer`；`IOmronFinsServerProtocol` → `OmronFinsServer`；`IModbusServerProtocol` → `InovancePlcServer`（带机型）；`IServerProtocol` → `MelsecPlcServer` |
 
   判断依据是**接口/能力**，不是厂商枚举：新增一个需要特殊客户端的厂商，只要它的协议实现对应接口即可。窗体只传一个枚举，新增协议改 3 处（枚举 + Builder 的 case + 软元件表）。
-- **完整事务**：同一客户端从地址校验、分段、组包到收发、校验响应和解析均串行执行。监视和手动读写不会互相覆盖事务号。
+- **完整事务**：同一客户端从地址校验、分段、组包到收发、校验响应和解析均串行执行。监视和手动读写不会互相覆盖事务号。日志订阅者逐个调用，单个异常或修改 `CommFrame.Data` 副本不会改变通讯结果；回调仍同步执行，应避免阻塞或重入客户端。
 - **会话就绪**：首次连接和心跳重连共用 `OpenSession()`。S7 重新执行 COTP 和 Setup，FINS 重新分配节点。握手成功前 `IsConnected` 为 `false`，握手失败关闭传输，断开时清除协商状态。
 - **TCP 帧定界**：连接独占 `StreamFrameBuffer`。协议判长返回正数时读满一帧，`0` 继续收头，`-1` 才按空闲判断，`-2` 表示非法。合并收到的下一帧留到下次消费，断开时丢弃未完成的帧。
 - **位/字只有一处真相**：能不能按位/按字访问由协议声明（`IPlcClientProtocol.GetAreaAccess`），客户端按方法语义（`ReadBit`/`ReadWord`）归一化地址标志，不再维护「D 为字、其余为位」这类客户端侧规则。
@@ -234,8 +234,7 @@ var client = new PlcClientBuilder()
     .UseMelsecMc3EBinary()
     .Build();
 
-client.ShowCommMessageEvent += msg => Console.WriteLine(msg);   // 交互报文日志
-client.FrameEvent += frame => Console.WriteLine(frame.ToLogText());  // 结构化帧（含方向与原始字节）
+client.FrameLogged += frame => Console.WriteLine(frame.ToLogText());  // 也可订阅 MessageLogged 获取纯文本
 
 Result<bool> connectResult = client.Connect();                  // 同步建连，失败原因直接返回
 if (!connectResult.IsSuccess)

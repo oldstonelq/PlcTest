@@ -57,17 +57,7 @@ namespace PlcTest.Client.PlcClient
         /// </summary>
         protected void RaiseCommMessage(string message)
         {
-            Action<string> messageHandler = MessageLogged;
-            if (messageHandler != null)
-            {
-                messageHandler(message);
-            }
-
-            Action<CommFrame> frameHandler = FrameLogged;
-            if (frameHandler != null)
-            {
-                frameHandler(CommFrame.Note(message));
-            }
+            RaiseCommFrame(CommFrame.Note(message));
         }
 
         /// <summary>
@@ -77,22 +67,7 @@ namespace PlcTest.Client.PlcClient
         /// <param name="frame">帧</param>
         protected void RaiseCommFrame(CommFrame frame)
         {
-            if (frame == null)
-            {
-                return;
-            }
-
-            Action<string> messageHandler = MessageLogged;
-            if (messageHandler != null)
-            {
-                messageHandler(frame.ToLogText());
-            }
-
-            Action<CommFrame> frameHandler = FrameLogged;
-            if (frameHandler != null)
-            {
-                frameHandler(frame);
-            }
+            frame?.Publish(MessageLogged, FrameLogged);
         }
 
         /// <summary>
