@@ -117,14 +117,10 @@ namespace PlcTest.View.Forms
                 Width = 200
             };
 
-            // 通讯方式同样用枚举，显示名由 ToString 决定
-            _cmbCommunicationKind.Items.Add(new ComboOption(CommunicationType.Tcp, "TCP"));
-
-            // 串口只在真的有协议支持时才列出：当前所有协议的串口标志都是 false，
-            // 留着这一项只会让用户点进去看到空列表。以后打开某个协议的串口，它会自动回来。
-            if (ProtocolTypeExtensions.GetProtocols(CommunicationType.Serial, _isServer).Any())
+            foreach (CommunicationType transport in Enum.GetValues(typeof(CommunicationType)))
             {
-                _cmbCommunicationKind.Items.Add(new ComboOption(CommunicationType.Serial, "串口"));
+                if (ProtocolRegistry.Available(transport, _isServer).Any())
+                    _cmbCommunicationKind.Items.Add(new ComboOption(transport, transport == CommunicationType.Serial ? "串口" : "TCP"));
             }
             _cmbCommunicationKind.SelectedIndexChanged += (s, e) => RefreshProtocols();
 
@@ -191,7 +187,7 @@ namespace PlcTest.View.Forms
                 _btnOk, _btnCancel
             });
 
-            _cmbCommunicationKind.SelectedIndex = 0;
+            if (_cmbCommunicationKind.Items.Count > 0) _cmbCommunicationKind.SelectedIndex = 0;
 
             // 选项区是上面 RefreshProtocols 动态生成的，必须等它建完再套样式
             AppTheme.Apply(this);
@@ -211,9 +207,9 @@ namespace PlcTest.View.Forms
             }
 
             _cmbProtocol.Items.Clear();
-            foreach (var protocol in ProtocolTypeExtensions.GetProtocols(communication, _isServer))
+            foreach (var registration in ProtocolRegistry.Available(communication, _isServer))
             {
-                _cmbProtocol.Items.Add(new ComboOption(protocol, protocol.GetDisplayName()));
+                _cmbProtocol.Items.Add(new ComboOption(registration.Type, registration.Info.DisplayName));
             }
 
             if (_cmbProtocol.Items.Count > 0)

@@ -53,19 +53,11 @@
 | 共享 · 软元件表 | — | `Protocols/` 下 4 份 catalog（三菱 3E4E / 三菱 1E / 汇川 / 欧姆龙）+ `DeviceAreaInfoProvider` | 软元件代码、编号范围、位/字能力、名称与 Modbus/FINS 编址的**唯一真相**，Client 与 Server 都向下查 |
 | 服务端 · 模拟内存 | `IRegisterInitializer` / `IRegisterRegistry` | 四个服务端都支持清零；三菱、欧姆龙、西门子还支持登记 | 登记与清零相互独立，组合接口为 `IRegisterTable` |
 
-**服务端协议为什么分成四族接口而不是一个基接口**：`IServerProtocol`（MC 的结束码）/ `IModbusServerProtocol`（功能码 + 异常码）/ `IOmronFinsServerProtocol`（FINS 结束代码）/ `IS7ServerProtocol`（S7 头的错误类/错误码 + 按项的数据项）响应结构本质不同，硬塞进一个基接口只会到处判空。所以 `PlcServerBuilder` 的协议字段是 `object`，`Build()` 用 `is` 分派——这是刻意的，与客户端「一个 `IPlcClientProtocol` 通吃」的情况不同。
+**服务端保留四族协议接口**：MC 使用结束码，Modbus 使用功能码和异常码，FINS 使用结束代码，S7 还要区分作业错误与数据项错误。每个工厂把协议实例传给匹配的模拟器，不再由 `PlcServerBuilder` 保存 `object` 并在运行时猜测类型。
 
 ### 贯穿全项目的写法
 
-- **接口抽象**：上表每一行两端都靠接口隔离，厂商代码只碰接口不碰具体类。
-- **两个 Builder 结构完全同构，协议分派只有一个入口**：`UseProtocol(ProtocolType)` + 无参 `Build()`。两端都是「两个字段（通讯方式 + 已选协议）+ 一行赋值的 `UseXxx` + `Build` 里按**接口**分派」：
-
-  | | 字段 | `Build()` 的分派 |
-  | --- | --- | --- |
-  | `PlcClientBuilder` | `IClientCommunication` + `IPlcClientProtocol` | `IOmronFinsClientProtocol` → `OmronPlcClient`；`IS7SessionProtocol` → `S7PlcClient`；其余 → `CommunicationPlcClient` |
-  | `PlcServerBuilder` | `IServerCommunication` + `object` | `IS7ServerProtocol` → `S7PlcServer`；`IOmronFinsServerProtocol` → `OmronFinsServer`；`IModbusServerProtocol` → `InovancePlcServer`（带机型）；`IServerProtocol` → `MelsecPlcServer` |
-
-  判断依据是**接口/能力**，不是厂商枚举：新增一个需要特殊客户端的厂商，只要它的协议实现对应接口即可。窗体只传一个枚举，新增协议改 3 处（枚举 + Builder 的 case + 软元件表）。
+- **协议登记**：`ProtocolType` / `ProtocolInfo` 保留稳定标识与传输能力。`ProtocolRegistry` 关联两端工厂、区域和选项。`UseProtocol(...)` 和原有 `UseXxx()` 均可用；同一 Builder 多次 `Build()` 不共享连接或协议状态。
 - **完整事务**：同一客户端从地址校验、分段、组包到收发、校验响应和解析均串行执行。监视和手动读写不会互相覆盖事务号。日志订阅者逐个调用，单个异常或修改 `CommFrame.Data` 副本不会改变通讯结果；回调仍同步执行，应避免阻塞或重入客户端。
 - **会话就绪**：首次连接和心跳重连共用 `OpenSession()`。S7 重新执行 COTP 和 Setup，FINS 重新分配节点。握手成功前 `IsConnected` 为 `false`，握手失败关闭传输，断开时清除协商状态。
 - **TCP 帧定界**：连接独占 `StreamFrameBuffer`。协议判长返回正数时读满一帧，`0` 继续收头，`-1` 才按空闲判断，`-2` 表示非法。合并收到的下一帧留到下次消费，断开时丢弃未完成的帧。
@@ -310,7 +302,8 @@ modbusServer.OpenServer();
 
 ```
 PLCClient/
-├─ Protocols/                      软元件表 + 协议元数据（只依赖 Models）
+├─ ProtocolRegistry.cs             协议登记、两端工厂、区域与选项的关联
+├─ Protocols/                      共享协议知识与查询入口
 │  ├─ AddressLayout.cs             逻辑点、数组元素数与地址跨度换算
 │  ├─ StreamFrameBuffer.cs         单连接组帧与剩余字节管理
 │  ├─ Melsec3E4EDeviceCatalog.cs   3E/4E 共用：28 种软元件、进制、编号范围
@@ -351,7 +344,7 @@ PLCClient/
 │  │                               + AsciiFrameHelper + MelsecServerDeviceMapper
 │  ├─ PlcServer/                   PlcServerBase（公共骨架）+ 四个模拟服务
 │  │                               Melsec / Inovance / Omron / Siemens
-│  └─ PlcServerBuilder.cs          服务端建造者（结构同客户端 Builder，Build 按接口分派）
+│  └─ PlcServerBuilder.cs          服务端建造者（调用协议登记的工厂）
 ├─ Services/                       RegisterService（登记与填充）
 ├─ Tests/PlcTest.SmokeTest/        控制台回归测试，包含本机 TCP 和 WinForms 测试
 ├─ View/                           界面层，按「是不是可视控件」分三个目录
@@ -408,8 +401,9 @@ dotnet build .\PLCTest.slnx -c Release
 
 - **客户端协议帧**：3E/4E Binary、3E ASCII、1E Binary/ASCII、Modbus TCP/RTU、西门子 TPKT 的帧长推断与逐字节构帧（含 S7 两段握手、DB 区、多变量、位写打包）
 - **服务端端到端往返（10 种协议）**：客户端组包 → 服务端解析 → 服务端响应 → 客户端解析，并校验帧长判定 = 实际请求长度；S7 额外覆盖多变量跨区/跨 DB、越界项独立报错、PDU 分段（3 帧读、2 帧写）
+- **TCP 流式收发**：十种协议各自通过本机套接字建连、连续读写字和奇数个位；另测合帧、不同位置拆帧、延迟短头和断线丢弃半帧
 - **会话与故障注入**：并发读写、S7 / FINS 重连握手、日志异常、响应归属、设备拒绝、已写入但应答丢失的分段进度
-- **结构与能力**：位/字门禁与地址归一化、各协议暴露的软元件区域、四份软元件表逐项核对、机型差异、编号范围校验、`Result.ErrorKind` 分类
+- **结构与能力**：协议工厂隔离、区域与机型差异、宽点与跨段、DB / EM 登记隔离、区间清零、`Result<T>.Kind` 分类
 - **界面代理测试**：每个可设计控件/窗体用无参构造实例化并遍历控件树（等价于设计器打开时做的事），窗体边框断言「不可调整」
 - **协议选项**：登记表、越界夹取、选项真正落到帧（汇川 Easy 剩 7 个软元件、S7 槽号进 COTP、PDU 长度进 Setup）
 
@@ -427,7 +421,7 @@ dotnet build .\PLCTest.slnx -c Release
 - [ ] 位视图目前把 0/1 放进「值」列，若要更紧凑（单独位格）需要按视图动态显隐列
 - [ ] `btn_Trigger` 触发按钮还没有事件实现
 - [ ] **UDP 通讯**：目前只有 TCP 与串口（`CommunicationType` 只有 `Tcp` / `Serial`，通讯实现也只有 `TcpClientCommunication` / `SerialPortClientCommunication` 与 `TcpServerCommunication` / `SerialServerCommunication`）。客户端要新增 `UdpClientCommunication`，把同步的「发出去 → 收一帧」改成「发出去 → 等来源地址匹配的响应」；服务端要新增 `UdpServerCommunication`，`ClientCount` / `IClientSession` 都得按远端 endpoint 模拟。
-  **真正的卡点在传输能力矩阵**：`ProtocolInfoAttribute` 的 `ClientTcp` / `ClientSerial` / `ServerTcp` / `ServerSerial` 是 4 个 bool，加第三种传输要改构造签名（10 个协议标签全部要动）；更麻烦的是 `ProtocolTypeExtensions.GetProtocols` 里 `bool tcp = communicationType == CommunicationType.Tcp`，UDP 会被当成串口、**静默返回错误的协议集合**。这一步与下方「结构扩展性 A」是同一件事，建议合并做。
+  当前 `GetProtocols` 对未知传输返回空集合。引入第三种传输时还需扩展能力声明和连接对话框，见下方「结构扩展性 A」。
   协议侧：只有**欧姆龙 FINS/UDP** 是官方支持的（FINS 命令帧与传输无关，换 UDP 即可），Modbus 也有设备提供 UDP 封装；三菱 MC 与西门子 TPKT 是 TCP-only，界面要按传输过滤协议。
 - [ ] 界面提示语改中文（当前是 `Please Check ...` 这类英文）
 - [ ] 用真实 PLC / 客户端做一次真机联调（本轮改造只做了编译 + 冒烟验证）
@@ -455,7 +449,7 @@ dotnet build .\PLCTest.slnx -c Release
 
 > 这几条不是 bug，是「现在不改也能跑，但会卡住下一次扩展」的设计债。按性价比 A→D 排序，E 建议等真有第四家厂商再做。
 
-- [ ] **A. 传输能力从 4 个 bool 改成 flags**：`ProtocolInfoAttribute` 的 `clientTcp` / `clientSerial` / `serverTcp` / `serverSerial` 是硬编码的二元矩阵，加 UDP / TLS 要改构造签名（10 个枚举标签全部要动）；更麻烦的是 `ProtocolTypeExtensions.GetProtocols` 里 `bool tcp = communicationType == CommunicationType.Tcp`——第三种传输会被当成串口，**静默返回错误集合**。改成 `[Flags] enum TransportSupport` + `HasFlag` 即可。改动面：`Models/Enums.cs`（属性 + 10 个标签 + `GetProtocols`）、`View/Forms/ConnectSettingsForm.cs`（通讯方式下拉目前写死 TCP / 串口两项）。
+- [ ] **A. 传输能力从 4 个 bool 改成 flags**：`ProtocolInfoAttribute` 仍按客户端/服务端分别声明 TCP、串口支持。计划引入新传输时，再评估改为 `[Flags] enum TransportSupport`。
 - [ ] **B. 拆客户端与服务端的重复协议知识**：`IPlcClientProtocol.BuildReadData` 与 `IServerProtocol.ParseRequest` 各自实现同一套地址编址（三菱的软元件代码 + 24 位偏移、S7 的区码 + 字节偏移），新增厂商要在两边各写一遍。可以抽一个「地址编解码」能力接口，让客户端组帧与服务端解帧共用同一份映射。收益要到第四家厂商才明显。
 - [ ] **C. 抽公共表格控件**：`MonitorGrid` 已经收敛了「建行、刷新、双击写值」，但两个工作台里仍有若干重复的启停与状态刷新逻辑。下一步是把「读取计划（周期 / 分段 / 失败重试）」也收进控件，否则「汇川 32 位合并显示」这类需求还要在两层各改一遍。
 - [ ] **D. 拆 `MemoryArea`（成本高，建议最后做）**：33 个值混了三菱与欧姆龙（`CIO/HR/AR/EM` 欧姆龙专用，`D` 在三菱是数据寄存器、在欧姆龙是 DM，`DB` 是西门子专用），**40 个文件**引用，是 fan-in 最高的类型。拆成各厂商枚举 + 映射能消除厂商知识泄漏，但影响面大、收益要等第四家厂商出现才兑现。

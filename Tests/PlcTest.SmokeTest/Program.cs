@@ -4357,7 +4357,37 @@ namespace PlcTest.SmokeTest
             Check("串口当前不提供任何协议（客户端）", clientSerial.Count == 0, clientSerial.Count.ToString());
             Check("串口当前不提供任何协议（服务端）", serverSerial.Count == 0, serverSerial.Count.ToString());
 
-            // 5) 西门子：两端都已上架（服务端模拟 I/Q/M 字节内存，DB 区未模拟）。
+            // 5) 同一配置可以反复构建，但握手、事务号等运行时状态不能跨客户端共享。
+            var builder = new PlcClientBuilder().UseTcp("127.0.0.1", 1).UseInovanceModbusTcp();
+            var first = builder.Build();
+            var second = builder.SetOption("CpuModel", InovanceCpuModel.Easy).Build();
+            Check("重复 Build 不复用协议状态，修改机型不影响已建客户端",
+                first.Protocol != second.Protocol && !first.GetSupportedAreas().Contains(MemoryArea.B)
+                && second.GetSupportedAreas().Contains(MemoryArea.B), "");
+            Check("未登记的传输不能回退到 TCP 或串口",
+                !ProtocolTypeExtensions.GetProtocols((CommunicationType)99, false).Any()
+                && !ProtocolTypeExtensions.GetProtocols((CommunicationType)99, true).Any(), "");
+
+            foreach (var protocol in all)
+            {
+                var clientSchema = ProtocolOptionCatalog.ForClient(protocol);
+                var serverSchema = ProtocolOptionCatalog.ForServer(protocol);
+                var client = new PlcClientBuilder().UseTcp("127.0.0.1", 1).UseProtocol(protocol)
+                    .UseOptions(ProtocolOptionCatalog.CreateDefaults(clientSchema)).Build();
+                var server = new PlcServerBuilder().UseTcp("127.0.0.1", 1).UseProtocol(protocol)
+                    .UseOptions(ProtocolOptionCatalog.CreateDefaults(serverSchema)).Build();
+                var areas = DeviceAreaInfoProvider.GetAreas(protocol);
+                var expected = new HashSet<MemoryArea>(areas.Select(a => a.Area));
+                Check(protocol + " 默认配置两端区域、位字能力与目录一致",
+                    expected.SetEquals(client.GetSupportedAreas()) && expected.SetEquals(server.GetSupportedAreas())
+                    && areas.All(a => client.GetAreaAccess(a.Area) ==
+                        ((a.SupportsBit ? AreaAccess.Bit : 0) | (a.SupportsWord ? AreaAccess.Word : 0)))
+                    && (clientSchema.Count == 0 || client.Protocol is IProtocolOptionHost),
+                    "目录=" + string.Join(",", expected) + " 客户端=" + string.Join(",", client.GetSupportedAreas())
+                    + " 服务端=" + string.Join(",", server.GetSupportedAreas()));
+            }
+
+            // 6) 西门子：两端都已上架。
             Check("西门子两端都可用（服务端模拟 I/Q/M）",
                 clientTcp.Contains("西门子 S7-1200") && serverTcp.Contains("西门子 S7-1200"),
                 "client=" + clientTcp + " | server=" + serverTcp);

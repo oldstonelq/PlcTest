@@ -1,5 +1,7 @@
+using PlcTest.Client;
 using PlcTest.Client.ClientCommunication;
 using PlcTest.Client.ClientProtocolManagement.Inovance;
+using PlcTest.Models;
 using PlcTest.Server.ServerCommunication;
 using PlcTest.Server.ServerProtocolManagement.Inovance;
 using System;
@@ -9,6 +11,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using ProtocolType = PlcTest.Models.ProtocolType;
 
 namespace PlcTest.SmokeTest
 {
@@ -68,7 +71,45 @@ namespace PlcTest.SmokeTest
                 allSplits &= ResponseFrameAssembler.ReadFrame(null, protocol.GetResponseFrameLength, input, framesBuffer).SequenceEqual(next);
             }
             Check("两帧在所有位置拆分均保持内容和顺序", allSplits, "");
+
+            foreach (var entry in ProtocolRegistry.Available(CommunicationType.Tcp, false))
+                TestTcpRoundTrip(entry);
         }
+
+        // 不借用直传整帧的测试替身。端口由系统分配，同一连接依次收发四次，检查有无残留字节。
+        private static void TestTcpRoundTrip(ProtocolRegistry.Registration entry)
+        {
+            var transport = new TcpServerCommunication("127.0.0.1", 0);
+            var server = entry.CreateServer(transport, new ProtocolOptions());
+            server.OpenServer();
+            try
+            {
+                int port = ((IPEndPoint)transport.ListenSocket.LocalEndPoint).Port;
+                var client = new PlcClientBuilder().UseTcp("127.0.0.1", port).UseProtocol(entry.Type).Build();
+                try
+                {
+                    var words = new short[] { 7, -1, 2345 };
+                    var bits = new[] { true, false, true, true, false };
+                    var word = entry.Type == ProtocolType.SiemensS71200
+                        ? PlcAddress.Word(MemoryArea.DB, 20, 1, words.Length)
+                        : PlcAddress.Word(MemoryArea.D, 20, null, words.Length);
+                    var bit = PlcAddress.Bit(entry.Type == ProtocolType.OmronFinsTcp ? MemoryArea.CIO : MemoryArea.M,
+                        10, null, bits.Length);
+                    var connected = client.Connect();
+                    var writeWords = client.WriteWordArray(word, words);
+                    var readWords = client.ReadWordArray(word);
+                    var writeBits = client.WriteBitArray(bit, bits);
+                    var readBits = client.ReadBitArray(bit);
+                    Check(entry.Type + " TCP 回环建连、连续字和奇数位读写", connected.IsSuccess
+                        && writeWords.Outcome == WriteOutcome.Confirmed && readWords.IsSuccess && readWords.Data.SequenceEqual(words)
+                        && writeBits.Outcome == WriteOutcome.Confirmed && readBits.IsSuccess && readBits.Data.SequenceEqual(bits),
+                        connected.ErrorMsg ?? writeWords.ErrorMsg ?? readWords.ErrorMsg ?? writeBits.ErrorMsg ?? readBits.ErrorMsg ?? "值不符");
+                }
+                finally { client.Disconnect(); }
+            }
+            finally { server.CloseServer(); }
+        }
+
         private static bool TakeFrame(BlockingCollection<byte[]> frames, byte[] expected)
         {
             byte[] frame;

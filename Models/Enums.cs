@@ -142,9 +142,7 @@ namespace PlcTest.Models
         Serial,
     }
     /// <summary>
-    /// 通讯协议枚举（客户端与服务端统一登记）。
-    /// 新增协议时只需在此枚举增加一项并标注 <see cref="ProtocolInfoAttribute"/>，
-    /// 连接设置对话框的下拉框会自动出现，无需再改界面代码。
+    /// 稳定协议标识、显示名和界面开放的传输方式。具体实现由组装层 ProtocolRegistry 配对。
     /// </summary>
     /// <remarks>
     /// 枚举值显式赋值：避免将来在中间插入协议时，已经写进配置或日志的数值跟着错位。
@@ -153,11 +151,6 @@ namespace PlcTest.Models
     /// 界面只提供 TCP。原本只跑串口的 1E 与 Modbus RTU 因此改成「帧直接跑在 TCP 上」：
     /// 帧格式与串口完全一致（1E 无外层头、RTU 带 CRC16），**不是** Modbus TCP 的 MBAP 头。
     /// 恢复串口时把对应端的串口参数补回 <c>true</c> 即可，两者可以并存。
-    /// </para>
-    /// <para>
-    /// 西门子只有客户端（<c>clientTcp</c>），服务端还没实现：从站要做同样的 COTP + Setup Communication
-    /// 两段握手再逐条应答，工作量约为其他协议的两倍。客户端侧的两段握手与读写帧已按公开报文样本核对，
-    /// 真机验证时先看日志里的「S7 会话已建立：协商 PDU 长度 N」，握手不过会直接返回失败原因。
     /// </para>
     /// </remarks>
     public enum ProtocolType
@@ -203,7 +196,7 @@ namespace PlcTest.Models
         [ProtocolInfo("汇川 Modbus RTU", clientTcp: true, serverTcp: true, clientSerial: false, serverSerial: false)]
         InovanceModbusRtu = 7,
         /// <summary>
-        /// 西门子 S7-1200（TCP，客户端/服务端；服务端模拟 I/Q/M，DB 区未模拟）
+        /// 西门子 S7-1200（TCP，客户端/服务端；服务端模拟 I/Q/M/DB）
         /// </summary>
         [ProtocolInfo("西门子 S7-1200", clientTcp: true, serverTcp: true, clientSerial: false, serverSerial: false)]
         SiemensS71200 = 8,
@@ -287,7 +280,8 @@ namespace PlcTest.Models
         /// </summary>
         public static IEnumerable<ProtocolType> GetProtocols(CommunicationType communicationType, bool isServer)
         {
-            bool tcp = communicationType == CommunicationType.Tcp;
+            if (communicationType != CommunicationType.Tcp && communicationType != CommunicationType.Serial)
+                yield break;
             foreach (ProtocolType protocol in Enum.GetValues(typeof(ProtocolType)))
             {
                 var info = protocol.GetProtocolInfo();
@@ -296,9 +290,9 @@ namespace PlcTest.Models
                     continue;
                 }
 
-                bool available = isServer
-                    ? (tcp ? info.ServerTcp : info.ServerSerial)
-                    : (tcp ? info.ClientTcp : info.ClientSerial);
+                bool available = communicationType == CommunicationType.Tcp
+                    ? (isServer ? info.ServerTcp : info.ClientTcp)
+                    : (isServer ? info.ServerSerial : info.ClientSerial);
 
                 if (available)
                 {

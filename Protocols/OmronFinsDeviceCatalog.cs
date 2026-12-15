@@ -147,7 +147,7 @@ namespace PlcTest.Protocols
                 // AR 区：字 0~959（A000~A447 只读、A448~A959 读写）
                 new OmronFinsDeviceSpec(MemoryArea.AR,  "AR 辅助继电器",  0x33, 0xB3, 959,   959 * 16 + 15,   OmronFinsAddressing.WordAndBit),
                 // EM 区：bank 由 PlcAddress.DbNumber 指定，区码按 bank 动态计算，见 GetEmBitCode / GetEmWordCode
-                new OmronFinsDeviceSpec(MemoryArea.EM,  "EM 扩展存储区",  0,    0,    32767, 32767 * 16 + 15, OmronFinsAddressing.WordAndBit),
+                new OmronFinsDeviceSpec(MemoryArea.EM,  "EM 扩展存储区",  GetEmBitCode(0), GetEmWordCode(0), 32767, 32767 * 16 + 15, OmronFinsAddressing.WordAndBit),
                 // 定时器：完成标志（位，区码 09）与当前值（字，区码 89），编号 T0~T4095
                 new OmronFinsDeviceSpec(MemoryArea.TC,  "TIM 完成标志",   0x09, 0,     -1,    4095,            OmronFinsAddressing.NumberOnly),
                 new OmronFinsDeviceSpec(MemoryArea.TN,  "TIM 当前值",     0,    0x89,  4095,  -1,              OmronFinsAddressing.NumberOnly),

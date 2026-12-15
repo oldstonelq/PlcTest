@@ -17,87 +17,42 @@ namespace PlcTest.Protocols
     /// </summary>
     public static class ProtocolOptionCatalog
     {
-        /// <summary>协议没有任何私有选项时返回的空集合</summary>
-        private static readonly ProtocolOption[] None = new ProtocolOption[0];
-
-        /// <summary>
-        /// 客户端协议的可配项，按界面显示顺序返回；没有可配项时返回空表（界面据此隐藏选项区）。
-        /// </summary>
         public static IReadOnlyList<ProtocolOption> ForClient(ProtocolType protocol)
-        {
-            switch (protocol)
-            {
-                case ProtocolType.InovanceModbusTcp:
-                case ProtocolType.InovanceModbusRtu:
-                    return new[]
-                    {
-                        ProtocolOption.Choice("CpuModel", "机型", InovanceCpuModel.H3U,
-                            "影响可用软元件与编号上限"),
-                        ProtocolOption.Choice("DataFormat", "字节序", DataFormat.CDAB,
-                            "32 位数据（两个寄存器）的排列"),
-                    };
+            => ProtocolRegistry.Get(protocol).ClientOptions;
 
-                case ProtocolType.OmronFinsTcp:
-                    return new[]
-                    {
-                        ProtocolOption.Choice("DataFormat", "字节序", DataFormat.CDAB,
-                            "DMOV 写出的 32 位数据为低字在前"),
-                        ProtocolOption.Int("TargetNetwork", "目标网络号", 0, 0, 255,
-                            "跨网段路由时填写，同网段为 0"),
-                        ProtocolOption.Int("TargetUnit", "目标单元号", 0, 0, 255,
-                            "CPU 单元固定 0"),
-                    };
-
-                case ProtocolType.SiemensS71200:
-                    return new[]
-                    {
-                        ProtocolOption.Int("Rack", "机架号", 0, 0, 7,
-                            "写进 COTP 目标 TSAP"),
-                        ProtocolOption.Int("Slot", "槽号", 1, 0, 31,
-                            "S7-1200 通常为 1；连不上时优先换这个"),
-                        ProtocolOption.Int("PduLength", "申请 PDU", 960, 240, 960,
-                            "协商失败时可下调到 480"),
-                    };
-
-                case ProtocolType.MelsecMc3EBinary:
-                case ProtocolType.MelsecMc3EAscii:
-                case ProtocolType.MelsecMc4EBinary:
-                case ProtocolType.MelsecMc4EAscii:
-                    // 3E/4E 帧头有网络号与站号；1E 帧没有这两个字段，所以不提供
-                    return new[]
-                    {
-                        ProtocolOption.Int("NetworkNumber", "网络号", 0, 0, 255,
-                            "直连本机 CPU 为 0；经 MELSECNET 路由才改"),
-                        ProtocolOption.Int("StationNumber", "站号", 0, 0, 255,
-                            "直连本机 CPU 为 0"),
-                    };
-
-                default:
-                    // 三菱 1E 帧没有网络号/站号字段，32 位数据也固定低字在前，所以没有可配项
-                    return None;
-            }
-        }
-
-        /// <summary>
-        /// 服务端协议的可配项。
-        /// </summary>
         public static IReadOnlyList<ProtocolOption> ForServer(ProtocolType protocol)
+            => ProtocolRegistry.Get(protocol).ServerOptions;
+
+        internal static ProtocolOption[] InovanceClient() => new[]
         {
-            switch (protocol)
-            {
-                case ProtocolType.InovanceModbusTcp:
-                case ProtocolType.InovanceModbusRtu:
-                    return new[]
-                    {
-                        ProtocolOption.Choice("CpuModel", "机型", InovanceCpuModel.H3U,
-                            "决定服务端声明哪些软元件"),
-                    };
+            ProtocolOption.Choice("CpuModel", "机型", InovanceCpuModel.H3U, "影响可用软元件与编号上限"),
+            ProtocolOption.Choice("DataFormat", "字节序", DataFormat.CDAB, "32 位数据（两个寄存器）的排列")
+        };
 
+        internal static ProtocolOption[] InovanceServer() => new[]
+        {
+            ProtocolOption.Choice("CpuModel", "机型", InovanceCpuModel.H3U, "决定服务端声明哪些软元件")
+        };
 
-                default:
-                    return None;
-            }
-        }
+        internal static ProtocolOption[] Omron() => new[]
+        {
+            ProtocolOption.Choice("DataFormat", "字节序", DataFormat.CDAB, "DMOV 写出的 32 位数据为低字在前"),
+            ProtocolOption.Int("TargetNetwork", "目标网络号", 0, 0, 255, "跨网段路由时填写，同网段为 0"),
+            ProtocolOption.Int("TargetUnit", "目标单元号", 0, 0, 255, "CPU 单元固定 0")
+        };
+
+        internal static ProtocolOption[] Siemens() => new[]
+        {
+            ProtocolOption.Int("Rack", "机架号", 0, 0, 7, "写进 COTP 目标 TSAP"),
+            ProtocolOption.Int("Slot", "槽号", 1, 0, 31, "S7-1200 通常为 1；连不上时优先换这个"),
+            ProtocolOption.Int("PduLength", "申请 PDU", 960, 240, 960, "协商失败时可下调到 480")
+        };
+
+        internal static ProtocolOption[] Melsec() => new[]
+        {
+            ProtocolOption.Int("NetworkNumber", "网络号", 0, 0, 255, "直连本机 CPU 为 0；经 MELSECNET 路由才改"),
+            ProtocolOption.Int("StationNumber", "站号", 0, 0, 255, "直连本机 CPU 为 0")
+        };
 
         /// <summary>
         /// 按描述生成一份带默认值的选项集，供界面初始化和测试使用。
