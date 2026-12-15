@@ -10,7 +10,7 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
     /// 西门子 S7-1200 通讯协议（S7comm over TPKT+COTP）
     /// </summary>
     public class SiemensS71200ClientProtocol : IPlcClientProtocol, IS7SessionProtocol, IProtocolOptionHost,
-        IS7MultiVarProtocol, IFrameSegmentProtocol
+        IS7MultiVarProtocol, IFrameSegmentProtocol, IClientSessionState
     {
         /// <summary>
         /// COTP 目标 TSAP 里的机架号（0–7）。写错会连不上，报文里的 C2 参数会体现出来。
@@ -868,9 +868,16 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
 
         #region IS7SessionProtocol（COTP 连接 + Setup Communication）
         /// <summary>
-        /// 是否已完成两段握手。仅用于诊断：重复 Connect 会重新握手（TCP 会话已经换了）。
+        /// 当前连接是否已完成两段握手。换用新连接时必须重新协商。
         /// </summary>
         public bool IsSessionEstablished { get; private set; }
+
+        void IClientSessionState.ResetSession()
+        {
+            IsSessionEstablished = false;
+            _negotiatedPduLength = 0;
+            _expectedPduRef = 0;
+        }
 
         /// <summary>
         /// 握手协商出的 PDU 长度，0 表示尚未协商
@@ -945,10 +952,10 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
                 error = $"COTP 连接失败（PDU 类型 0x{data[5]:X2}，期望 0xD0）";
                 return false;
             }
-            // COTP 长度字段（data[4]）是从它后面算起的字节数，对不上说明帧被截断
-            if (data[4] + 5 > data.Length)
+            // CC 至少要有类型、目标引用、源引用和协议类别，再读取目标引用。
+            if (data[4] < 6 || data[4] + 5 != data.Length || GetResponseFrameLength(null, data, data.Length) != data.Length)
             {
-                error = $"COTP 连接确认被截断（长度字段 {data[4]}，报文共 {data.Length} 字节）";
+                error = $"COTP 连接确认长度错误（长度字段 {data[4]}，报文共 {data.Length} 字节）";
                 return false;
             }
             // CC 的目标引用必须回显我们 CR 里的源引用（0x0001），否则不是这条连接的应答
@@ -1013,9 +1020,15 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
                 error = "Setup Communication 响应过短";
                 return false;
             }
-            if (data[0] != 0x03 || data[S7HeaderOffset] != 0x32)
+            if (GetResponseFrameLength(null, data, data.Length) != data.Length || data[S7HeaderOffset] != 0x32)
             {
-                error = "不是 S7 报文（TPKT 版本或协议 ID 不符）";
+                error = "不是 S7 报文（TPKT 头或协议 ID 不符）";
+                return false;
+            }
+            // BuildSetupCommunicationRequest 固定使用引用 0，不沿用业务读写的流水号。
+            if (data[11] != 0 || data[12] != 0)
+            {
+                error = "Setup Communication 的 PDU 引用不匹配";
                 return false;
             }
             if (data[S7HeaderOffset + 1] != 0x03)
@@ -1053,6 +1066,11 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
             }
 
             pduLength = (data[S7AckDataParamOffset + 6] << 8) | data[S7AckDataParamOffset + 7];
+            if (pduLength == 0)
+            {
+                error = "Setup Communication 返回的 PDU 长度为 0";
+                return false;
+            }
             _negotiatedPduLength = pduLength;
             IsSessionEstablished = true;
             return true;

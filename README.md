@@ -46,7 +46,7 @@
 | 客户端 · 通讯协议 | `IPlcClientProtocol` | `ClientProtocolManagement\` 下各厂商协议 | 组装请求报文、解析响应报文、声明区域访问能力与应答帧长 |
 | 客户端 · 可选能力 | `IDataFormatConfigurable` / `IOmronFinsClientProtocol` / `IS7SessionProtocol` / `IProtocolOptionHost` | 只有需要的协议实现 | 32 位排列、FINS 节点握手、S7 两段握手、接收界面传来的私有选项 |
 | 客户端 · S7 扩展 | `IS7MultiVarProtocol` / `IFrameSegmentProtocol` | `SiemensS71200ClientProtocol` | 一条请求读多个不连续地址、单帧装不下时拆帧 |
-| 客户端 · 设备 | `IPlcClient` | `CommunicationPlcClient`（单一实现，构造注入通讯与协议），`OmronPlcClient` / `S7PlcClient` 只重写 `Connect()` 插入握手 | 连接、心跳与 8 个读写 |
+| 客户端 · 设备 | `IPlcClient` | `CommunicationPlcClient`，`OmronPlcClient` / `S7PlcClient` 重写 `EstablishSession()` 实现握手 | 会话、重连与 8 个读写入口 |
 | 服务端 · 通讯方式 | `IServerCommunication` | `TcpServerCommunication`、`SerialServerCommunication` | 监听端口、收发字节，每个连接用 `IClientSession` 标识 |
 | 服务端 · 通讯协议 | `IServerProtocol` / `IModbusServerProtocol` / `IOmronFinsServerProtocol` / `IS7ServerProtocol` | 三菱 6 个（1E/3E/4E × Binary/ASCII）+ 汇川 2 个（Modbus TCP/RTU 从站）+ 欧姆龙 FINS + 西门子 S7 | **帧定界**、解析请求、构建响应（含结束码 / 异常码 / S7 数据项错误）、声明支持的软元件区域 |
 | 服务端 · 设备 | `IPlcServer` + `PlcServerBase` | `MelsecPlcServer`、`InovancePlcServer`、`OmronFinsServer`、`S7PlcServer` | 回应读写请求。**启停、客户端计数、通讯日志、收帧异常兜底都在 `PlcServerBase`**，子类只实现 `HandleFrame` 与寄存器存储 |
@@ -67,7 +67,7 @@
 
   判断依据是**接口/能力**，不是厂商枚举：新增一个需要特殊客户端的厂商，只要它的协议实现对应接口即可。窗体只传一个枚举，新增协议改 3 处（枚举 + Builder 的 case + 软元件表）。
 - **完整事务**：同一客户端从地址校验、分段、组包到收发、校验响应和解析均串行执行。监视和手动读写不会互相覆盖事务号。
-- **组合收敛**：`CommunicationPlcClient` 用同一个类承担连接、断开、心跳重连与 8 个读写的「拼包 → 发送 → 解析」骨架；通讯对象与协议实现由构造函数注入。欧姆龙与西门子只重写 `Connect()` 插入各自握手，不复制 8 个方法。
+- **会话就绪**：首次连接和心跳重连共用 `OpenSession()`。S7 重新执行 COTP 和 Setup，FINS 重新分配节点。握手成功前 `IsConnected` 为 `false`，握手失败关闭传输，断开时清除协商状态。
 - **帧定界归协议**：`IPlcClientProtocol.GetResponseFrameLength` / `IServerProtocol.GetRequestFrameLength`（及 Modbus / FINS / S7 的对应成员）决定「这一帧多长」。判不出时返回 -1，才回退到「空闲 60 ms 判据」。这套「凑齐一帧」的逻辑只有一份：`Client/ClientCommunication/ResponseFrameAssembler.cs`，TCP 与串口各自只实现 `IFrameTransport` 三个成员。
 - **位/字只有一处真相**：能不能按位/按字访问由协议声明（`IPlcClientProtocol.GetAreaAccess`），客户端按方法语义（`ReadBit`/`ReadWord`）归一化地址标志，不再维护「D 为字、其余为位」这类客户端侧规则。
 - **编号上限归协议、越界判断归客户端**：`GetMaxIndex` 只声明「这个区域最大编号多少」（-1 表示不限制），起始点与连续访问末点的越界计算统一在 `CommunicationPlcClient.CheckAddress` 里做，越界返回 `ErrorKind.Validation`，不发给 PLC。
@@ -124,7 +124,7 @@
 ### 欧姆龙 FINS（1 种）
 
 - **两层套娃**：`OmronFinsTcpClientProtocol` 负责外层 FINS/TCP 外壳（16 字节 `FINS` + 长度 + 命令 2 + 错误码）与内层 FINS 帧（10 字节头 + 指令代码 + 结束代码）。
-- **建连后必须先做节点地址握手**（20 字节请求 → 24 字节响应，取 `[19]`/`[23]` 作为 SA1/DA1）。`OmronPlcClient` 因此不重复实现 8 个读写，而是继承 `CommunicationPlcClient`、只重写 `Connect()` 插入握手——否则 PLC 会静默丢弃后续命令，表现为「连上了但读不到数据」。
+- **每次建链后先做节点地址握手**（20 字节请求 → 24 字节响应，取 `[19]`/`[23]` 作为 SA1/DA1）。`OmronPlcClient.EstablishSession()` 负责握手，不沿用上一条连接的节点。
 - **区码表集中**：`OmronFinsDeviceCatalog`，位码与字码分开（如 DM 位 `02` / 字 `82`）。服务端 `OmronFinsServer` 用 `Resolve(区码, 字地址)` 反向查表——客户端是「区域 → 区码」，服务端正好反过来，两个特例（TIM/CNT 共用区码靠 `0x8000` 区分、EM 区码随 bank 变化）都在同一张表里闭合。
 - **服务端失败按 FINS 结束代码返回**：`0x1101` 区域代码不正确、`0x1103` 地址溢出、`0x1104` 长度不符；响应的 FINS 帧头会把源/目标地址互换、`ICF` 置 `0xC0`。
 
@@ -335,7 +335,7 @@ PLCClient/
 │  │  ├─ Inovance/                 Modbus RTU / TCP（含 32 位段与数量上限）
 │  │  └─ Template/                 新协议模板
 │  ├─ PlcClient/                   CommunicationPlcClient（组合式客户端）
-│  │                               + Omron/S7 两个只重写 Connect 的子类 + Template 骨架
+│  │                               + Omron/S7 两个重写 EstablishSession 的子类 + Template 骨架
 │  └─ PlcClientBuilder.cs          客户端建造者（通讯方式 + 协议 + 选项）
 ├─ Server/
 │  ├─ ServerInterface/             IPlcServer / IRegisterTable / IServerCommunication / IClientSession /

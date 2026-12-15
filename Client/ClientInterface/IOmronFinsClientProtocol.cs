@@ -15,7 +15,7 @@ namespace PlcTest.Client.ClientInterface
     public interface IOmronFinsClientProtocol
     {
         /// <summary>
-        /// 是否已完成节点地址握手。为 true 时不会重复握手。
+        /// 当前连接是否已完成节点地址握手。新连接必须重新获取节点。
         /// </summary>
         bool IsHandshaked { get; }
 

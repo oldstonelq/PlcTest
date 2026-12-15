@@ -96,6 +96,8 @@ namespace PlcTest.SmokeTest
             TestAddressNormalization();
             TestErrorModel();
             TestClientTransactions();
+            TestReconnect(true);
+            TestReconnect(false);
 
             Console.WriteLine();
             Console.WriteLine(_failed == 0 ? "全部通过" : $"失败 {_failed} 项");
@@ -859,7 +861,8 @@ namespace PlcTest.SmokeTest
                 }
                 server.WriteWordArray(PlcAddress.Word(MemoryArea.M, 0, null, 1000), expected);
 
-                var wordClient = new CommunicationPlcClient(link, protocol);
+                var wordClient = new PlcTest.Client.PlcClient.Siemens.S7PlcClient(link, protocol);
+                Check("分段读写使用已完成握手的客户端", wordClient.Connect().IsSuccess, "");
                 int framesBefore = link.FrameCount;
                 Result<short[]> big = wordClient.ReadWordArray(PlcAddress.Word(MemoryArea.M, 0, null, 1000));
                 int framesUsed = link.FrameCount - framesBefore;
@@ -908,6 +911,7 @@ namespace PlcTest.SmokeTest
                     && server.ReadWordArray(PlcAddress.Word(MemoryArea.M, 2000, null, 600))
                         .Data.SequenceEqual(toWrite),
                     bigWrite.IsSuccess ? "已写入" : bigWrite.ErrorMsg);
+                wordClient.Disconnect();
             }
             finally
             {

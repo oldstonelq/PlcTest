@@ -36,6 +36,7 @@ namespace PlcTest.Client.PlcClient
 
         // 协议的流水号、响应校验和分段计划属于同一笔事务，不能只锁传输层的收发。
         private readonly object _transactionGate = new object();
+        private volatile bool _sessionReady;
         private CancellationTokenSource _cts;
         /// <summary>
         /// 心跳线程
@@ -97,7 +98,7 @@ namespace PlcTest.Client.PlcClient
         /// <summary>
         /// 连接状态
         /// </summary>
-        public bool IsConnected => _comm == null ? false : _comm.IsConnected;
+        public bool IsConnected => _sessionReady && _comm.IsConnected;
 
         /// <summary>
         /// 当前协议支持的软元件区域（界面只展示这些，避免出现这台 PLC 上不存在的软元件）。
@@ -162,7 +163,12 @@ namespace PlcTest.Client.PlcClient
         {
             _comm = comm ?? throw new ArgumentNullException(nameof(comm));
             _communicationProtocol = protocol ?? throw new ArgumentNullException(nameof(protocol));
+            // 无握手协议可直接复用调用方已打开的传输；需要握手的必须经 Connect 建立会话。
+            _sessionReady = !RequiresHandshake;
         }
+
+        private bool RequiresHandshake => _communicationProtocol is IS7SessionProtocol
+            || _communicationProtocol is IOmronFinsClientProtocol;
 
         #region 公有方法
         /// <summary>
@@ -171,60 +177,74 @@ namespace PlcTest.Client.PlcClient
         /// <returns>连接结果；失败时 ErrorMsg 为具体原因（超时、IP 错误等）</returns>
         public virtual Result<bool> Connect()
         {
-            // 1. 心跳任务已在运行，说明已经连接或正在维持连接，直接返回
-            if (_connectTask != null && !_connectTask.IsCompleted)
+            if (Monitor.IsEntered(_transactionGate))
+                return Result<bool>.Fail("不能在通讯回调内重入连接", ErrorKind.Validation);
+            lock (_transactionGate)
             {
-                return Result<bool>.Success(true);
+                var result = OpenSession();
+                if (result.IsSuccess) StartHeartBeat();
+                return result;
             }
-            if (IsConnected)
-            {
-                StartHeartBeat();
-                return Result<bool>.Success(true);
-            }
-
-            // 2. 同步建连：失败原因直接返回给调用方，不再靠后台线程静默重试
-            try
-            {
-                _comm.ConnectServer();
-            }
-            catch (Exception ex)
-            {
-                return Result<bool>.Fail("连接失败: " + ex.Message);
-            }
-
-            if (!IsConnected)
-            {
-                return Result<bool>.Fail("连接失败: 通讯对象未能建立连接");
-            }
-
-            // 3. 建连成功后再起心跳
-            StartHeartBeat();
-            return Result<bool>.Success(true);
         }
-        /// <summary>
-        /// 断开连接方法：停止心跳并关闭底层连接，保留通讯对象，之后仍可再次 Connect()。
-        /// 不再阻塞等待心跳线程退出（最坏要等 1 s），而是让心跳线程自己看令牌收尾。
-        /// </summary>
-        public virtual void Disconnect()
+
+        // 首连和自动重连共用此入口。仅在事务锁内执行，成功之前不对外公布就绪。
+        private Result<bool> OpenSession()
         {
             try
             {
-                //1.取消心跳
-                _cts?.Cancel();
-
-                //2.关闭底层连接（会让心跳线程在下一轮检查时自行退出）
-                try
-                {
-                    _comm?.DisconnectServer();
-                }
-                catch { }
+                if (IsConnected) return Result<bool>.Success(true);
+                ResetSession();
+                if (!_comm.IsConnected) _comm.ConnectServer();
+                if (!_comm.IsConnected)
+                    return Result<bool>.Fail("连接失败: 通讯对象未能建立连接", ErrorKind.Transport);
+                var result = EstablishSession();
+                if (!result.IsSuccess) return result;
+                if (!_comm.IsConnected)
+                    return Result<bool>.Fail("握手期间连接已断开", ErrorKind.Transport);
+                _sessionReady = true;
+                return result;
+            }
+            catch (Exception ex)
+            {
+                _sessionReady = false;
+                return Result<bool>.Fail("连接失败: " + ex.Message, ErrorKind.Transport);
             }
             finally
             {
-                //3.释放令牌资源。_comm 必须保留，否则再次 Connect() 时心跳拿不到通讯对象
+                if (!_sessionReady) CloseSession();
+            }
+        }
+
+        protected virtual Result<bool> EstablishSession()
+        {
+            return RequiresHandshake ? Result<bool>.Fail("该协议需使用支持握手的客户端", ErrorKind.Protocol)
+                : Result<bool>.Success(true);
+        }
+
+        private void ResetSession()
+        {
+            _sessionReady = false;
+            (_communicationProtocol as IClientSessionState)?.ResetSession();
+        }
+
+        private void CloseSession()
+        {
+            ResetSession();
+            try { _comm.DisconnectServer(); } catch { }
+        }
+        /// <summary>
+        /// 断开连接方法：停止心跳并关闭底层连接，保留通讯对象，之后仍可再次 Connect()。
+        /// 等待当前事务结束，不等待心跳延时。旧心跳获取锁后还会核对取消令牌。
+        /// </summary>
+        public virtual void Disconnect()
+        {
+            lock (_transactionGate)
+            {
+                _cts?.Cancel();
                 _cts?.Dispose();
                 _cts = null;
                 _connectTask = null;
+                CloseSession();
             }
         }
 
@@ -267,6 +287,7 @@ namespace PlcTest.Client.PlcClient
                     var request = new PlcAddress(address.Area, address.Address, access == AreaAccess.Bit, address.DbNumber, address.Length);
                     string error = CheckAddress(request, access);
                     if (error != null) return Result<T>.Fail(error, ErrorKind.Validation);
+                    if (!IsConnected) return Result<T>.Fail("PLC 会话尚未就绪", ErrorKind.Transport);
                     return operation(request);
                 }
                 catch (Exception ex)
@@ -280,8 +301,9 @@ namespace PlcTest.Client.PlcClient
         {
             byte[] packet = build();
             if (packet == null || packet.Length == 0) return ProtocolError<T>("请求报文为空");
-            if (!TrySendAndReceive(packet, out var response, out var error))
-                return Result<T>.Fail(error, ErrorKind.Transport);
+            if (!IsConnected) return Result<T>.Fail("PLC 会话已断开", ErrorKind.Transport);
+            if (!TrySendAndReceive(packet, out var response, out var error, out var kind))
+                return Result<T>.Fail(error, kind);
             return parse(response) ?? ProtocolError<T>("协议未返回解析结果");
         }
 
@@ -431,9 +453,13 @@ namespace PlcTest.Client.PlcClient
         /// <param name="error">失败原因</param>
         /// <returns>True:通讯成功 False:通讯失败</returns>
         protected bool TrySendAndReceive(byte[] pack, out byte[] response, out string error)
+            => TrySendAndReceive(pack, out response, out error, out _);
+
+        protected bool TrySendAndReceive(byte[] pack, out byte[] response, out string error, out ErrorKind kind)
         {
             response = null;
             error = null;
+            kind = ErrorKind.Transport;
             try
             {
                 if (_comm == null)
@@ -457,6 +483,12 @@ namespace PlcTest.Client.PlcClient
 
                 RaiseCommFrame(CommFrame.Receive(response));
                 return true;
+            }
+            catch (System.IO.InvalidDataException ex)
+            {
+                kind = ErrorKind.Protocol;
+                error = "响应帧错误: " + ex.Message;
+                return false;
             }
             catch (Exception ex)
             {
@@ -490,47 +522,12 @@ namespace PlcTest.Client.PlcClient
             {
                 while (!token.IsCancellationRequested)
                 {
-                    try
+                    await Task.Delay(1000, token).ConfigureAwait(false);
+                    lock (_transactionGate)
                     {
-                        if (IsConnected)
-                        {
-                            // 已连接，等待一段时间再检查，避免忙循环
-                            await Task.Delay(1000, token).ConfigureAwait(false);
-                            continue;
-                        }
-
-                        // 未连接，尝试重新连接：成功即跳出，否则下一次循环会把刚建立好的连接踹断
-                        for (int i = 0; i < 3 && !IsConnected && !token.IsCancellationRequested; i++)
-                        {
-                            try
-                            {
-                                _comm.ConnectServer();
-
-                                // 建连过程中被要求断开：把刚建立的连接关掉再退出，避免留下"已连上但没人管"的状态
-                                if (token.IsCancellationRequested)
-                                {
-                                    try { _comm.DisconnectServer(); } catch { }
-                                    return;
-                                }
-
-                                if (IsConnected)
-                                    break;
-                            }
-                            catch
-                            {
-                                // 单次重连失败，继续下一次
-                            }
-                        }
-
-                        await Task.Delay(1000, token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        return;
-                    }
-                    catch (Exception)
-                    {
-                        // 忽略连接内异常，继续重试，除非被取消
+                        if (token.IsCancellationRequested) return;
+                        var result = OpenSession();
+                        if (!result.IsSuccess) RaiseCommMessage("自动重连失败: " + result.ErrorMsg);
                     }
                 }
             }

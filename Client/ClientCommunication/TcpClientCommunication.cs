@@ -66,8 +66,7 @@ namespace PlcTest.Client.ClientCommunication
             {
                 try
                 {
-                    if (_tcpClient == null) return false;
-                    Socket socket = _tcpClient.Client;
+                    Socket socket = _tcpClient?.Client;
                     if (socket == null) return false;
 
                     // Poll检测远端断开
@@ -76,7 +75,6 @@ namespace PlcTest.Client.ClientCommunication
                 }
                 catch
                 {
-                    DisconnectServer();
                     return false;
                 }
             }
@@ -91,29 +89,29 @@ namespace PlcTest.Client.ClientCommunication
         public void ConnectServer()
         {
             // 已连接先释放旧连接
-            if (IsConnected)
-                DisconnectServer();
+            DisconnectServer();
 
             _tcpClient = new TcpClient();
             // 设置连接超时
-            IAsyncResult connectResult = _tcpClient.BeginConnect(IpAddress, Port, null, null);
-            bool connectSuccess = connectResult.AsyncWaitHandle.WaitOne(ConnectTimeout);
-
-            if (!connectSuccess)
+            try
             {
-                // 结束挂起的异步连接，避免残留连接对象
-                try { _tcpClient.EndConnect(connectResult); } catch { }
-                _tcpClient.Close();
-                _tcpClient = null;
-                throw new TimeoutException($"连接PLC[{IpAddress}:{Port}]超时{ConnectTimeout}ms");
+                IAsyncResult pending = _tcpClient.BeginConnect(IpAddress, Port, null, null);
+                using (WaitHandle wait = pending.AsyncWaitHandle)
+                {
+                    if (!wait.WaitOne(ConnectTimeout))
+                        throw new TimeoutException($"连接PLC[{IpAddress}:{Port}]超时{ConnectTimeout}ms");
+                    _tcpClient.EndConnect(pending);
+                }
+                _stream = _tcpClient.GetStream();
+                _stream.ReadTimeout = ReadWriteTimeout;
+                _stream.WriteTimeout = ReadWriteTimeout;
             }
-
-            // 完成异步连接
-            _tcpClient.EndConnect(connectResult);
-            _stream = _tcpClient.GetStream();
-            // 设置读写超时
-            _stream.ReadTimeout = ReadWriteTimeout;
-            _stream.WriteTimeout = ReadWriteTimeout;
+            catch
+            {
+                // 超时不能先调用阻塞的 EndConnect，否则会长时间占用会话锁。
+                DisconnectServer();
+                throw;
+            }
         }
 
         /// <summary>

@@ -12,7 +12,7 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
     /// 两层结构：外层 FINS/TCP 外壳（16 字节）+ 内层 FINS 帧（10 字节头 + 指令代码 + 参数）。
     /// 依据 OMRON W342《FINS 通信指令手册》第 5 章；外层封装参考 FINS/TCP 网关约定。
     /// </summary>
-    public class OmronFinsTcpClientProtocol : IPlcClientProtocol, IDataFormatConfigurable, IOmronFinsClientProtocol, IProtocolOptionHost
+    public class OmronFinsTcpClientProtocol : IPlcClientProtocol, IDataFormatConfigurable, IOmronFinsClientProtocol, IProtocolOptionHost, IClientSessionState
     {
         /// <summary>外层 FINS/TCP 头长度</summary>
         public const int OuterHeaderLength = 16;
@@ -28,7 +28,8 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
         /// <summary>单次读写允许的最大点数（CS/CJ 系列单帧上限 999）</summary>
         public const int MaxPointsPerRequest = 999;
 
-        private const uint CommandNodeAddressRequest = 0x00000002 - 2;   // 0x00000000
+        private const uint CommandNodeAddressRequest = 0x00000000;
+        private const uint CommandNodeAddressResponse = 0x00000001;
         private const uint CommandFinsFrame = 0x00000002;
 
         /// <summary>PLC 节点号（DM 目标节点），握手后回填</summary>
@@ -50,6 +51,13 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
         public DataFormat DataFormat { get; set; } = DataFormat.CDAB;
         /// <summary>是否已完成节点地址握手</summary>
         public bool IsHandshaked { get; set; }
+
+        void IClientSessionState.ResetSession()
+        {
+            IsHandshaked = false;
+            Sa1 = 0;
+            Da1 = 0;
+        }
 
         /// <summary>
         /// 应用界面传来的协议选项。目标网络号 / 单元号写进 FINS 帧头（DNA / DA2），
@@ -372,14 +380,16 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
             da1 = 0;
             error = null;
 
-            if (data == null || data.Length < 24)
+            if (data == null || data.Length < OuterHeaderLength || GetResponseFrameLength(null, data, data.Length) != data.Length)
             {
-                error = "握手响应长度不足（应至少 24 字节）";
+                error = "FINS 握手响应头或长度错误";
                 return false;
             }
-            if (data[0] != 'F' || data[1] != 'I' || data[2] != 'N' || data[3] != 'S')
+            // 节点响应命令为 1，兼容旧模拟器回显 0；业务应答不能更新会话节点。
+            uint command = ReadUInt32BigEndian(data, 8);
+            if (command != CommandNodeAddressResponse && command != CommandNodeAddressRequest)
             {
-                error = "握手响应不是 FINS 报文";
+                error = "FINS 握手响应命令字错误";
                 return false;
             }
 
@@ -387,6 +397,11 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
             if (errorCode != 0)
             {
                 error = $"FINS 节点地址握手失败，错误码 {errorCode}：{DescribeHandshakeError(errorCode)}";
+                return false;
+            }
+            if (data.Length != 24)
+            {
+                error = "FINS 节点地址响应应为 24 字节";
                 return false;
             }
 

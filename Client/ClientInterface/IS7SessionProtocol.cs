@@ -16,7 +16,7 @@ namespace PlcTest.Client.ClientInterface
     public interface IS7SessionProtocol
     {
         /// <summary>
-        /// 是否已完成 COTP + Setup Communication 两段握手。为 true 时不会重复握手。
+        /// 当前连接是否已完成 COTP + Setup Communication 两段握手。新连接必须重新协商。
         /// </summary>
         bool IsSessionEstablished { get; }
 

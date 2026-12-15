@@ -3,6 +3,12 @@ using System;
 
 namespace PlcTest.Client.ClientInterface
 {
+    /// <summary>仅在当前连接有效的协商结果；断开或建立新会话前清除，不改变用户配置。</summary>
+    internal interface IClientSessionState
+    {
+        void ResetSession();
+    }
+
     /// <summary>
     /// 协议接口
     /// </summary>

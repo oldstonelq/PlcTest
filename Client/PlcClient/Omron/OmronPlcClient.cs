@@ -27,56 +27,23 @@ namespace PlcTest.Client.PlcClient.Omron
         }
 
         /// <summary>
-        /// 连接：建连成功后立刻做节点地址握手。
-        /// 不握手时 PLC 会静默丢弃后续命令，表现是"连接正常但读不到数据"，所以失败必须显式返回。
-        /// </summary>
-        public override Result<bool> Connect()
-        {
-            Result<bool> result = base.Connect();
-            if (!result.IsSuccess)
-            {
-                return result;
-            }
-
-            Result<bool> handshake = PerformHandshake();
-            if (!handshake.IsSuccess)
-            {
-                // 握手不成功说明这条连接不可用，断开避免留下半连状态
-                Disconnect();
-                return handshake;
-            }
-            return result;
-        }
-
-        /// <summary>
         /// 节点地址握手：发 20 字节请求，从 24 字节响应里取回本机与 PLC 的节点号。
         /// </summary>
-        private Result<bool> PerformHandshake()
+        protected override Result<bool> EstablishSession()
         {
-            // 只认接口：换 FINS 变体时不必改这里（与服务端的 IOmronFinsServerProtocol 对称）
-            IOmronFinsClientProtocol fins = _communicationProtocol as IOmronFinsClientProtocol;
-            if (fins == null)
-            {
-                // 非 FINS 实现不做握手
-                return Result<bool>.Success(true);
-            }
-            if (fins.IsHandshaked)
-            {
-                return Result<bool>.Success(true);
-            }
+            var fins = (IOmronFinsClientProtocol)_communicationProtocol;
 
             try
             {
                 byte[] request = fins.BuildHandshakeFrame();
-                // 帧长判定仍走通用协议接口，握手接口只管握手那三件事
-                byte[] response = _comm.SendAndReceiveData(request, _communicationProtocol.GetResponseFrameLength);
+                if (!TrySendAndReceive(request, out var response, out var error, out var kind))
+                    return Result<bool>.Fail("FINS 节点地址握手失败: " + error, kind);
 
-                string error;
                 byte sa1;
                 byte da1;
                 if (!fins.TryParseHandshakeResponse(response, out sa1, out da1, out error))
                 {
-                    return Result<bool>.Fail(error);
+                    return Result<bool>.Fail(error, ErrorKind.Protocol);
                 }
 
                 RaiseCommMessage($"FINS 节点地址握手成功：本机节点 {sa1}，PLC 节点 {da1}");
@@ -84,7 +51,7 @@ namespace PlcTest.Client.PlcClient.Omron
             }
             catch (Exception ex)
             {
-                return Result<bool>.Fail("FINS 节点地址握手异常: " + ex.Message);
+                return Result<bool>.Fail("FINS 节点地址握手异常: " + ex.Message, ErrorKind.Protocol);
             }
         }
     }

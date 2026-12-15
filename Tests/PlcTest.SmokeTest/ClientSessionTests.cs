@@ -34,6 +34,7 @@ namespace PlcTest.SmokeTest
             public int Connections => Volatile.Read(ref _connections);
             public int Frames => Volatile.Read(ref _frames);
             public Action BeforeReply { get; set; }
+            public Func<byte[], byte[]> ChangeReply { get; set; }
 
             public void ConnectServer() { Interlocked.Increment(ref _connections); _connected = true; }
             public void DisconnectServer() { _connected = false; }
@@ -46,7 +47,7 @@ namespace PlcTest.SmokeTest
                     Interlocked.Increment(ref _frames);
                     _server.Feed(data);
                     BeforeReply?.Invoke();
-                    return _server.LastResponse;
+                    return ChangeReply == null ? _server.LastResponse : ChangeReply(_server.LastResponse);
                 }
             }
         }
@@ -89,6 +90,90 @@ namespace PlcTest.SmokeTest
                         done ? write.Result.ErrorMsg ?? read.ErrorMsg : "写入未结束");
                     client.FrameLogged -= observe;
                     link.BeforeReply = null;
+                }
+            }
+            finally { client.Disconnect(); server.CloseServer(); }
+        }
+
+        private static void TestReconnect(bool siemens)
+        {
+            string name = siemens ? "S7" : "FINS";
+            int frames = siemens ? 2 : 1;
+            var wire = new LoopbackServerCommunication();
+            var link = new SessionLink(wire);
+            PlcServerBase server = siemens
+                ? (PlcServerBase)new S7PlcServer(wire, new SiemensS71200ServerProtocol())
+                : new OmronFinsServer(wire, new OmronFinsTcpServerProtocol());
+            var s7 = new SiemensS71200ClientProtocol();
+            var fins = new OmronFinsTcpClientProtocol();
+            CommunicationPlcClient client = siemens
+                ? (CommunicationPlcClient)new S7PlcClient(link, s7) : new OmronPlcClient(link, fins);
+            server.OpenServer();
+            try
+            {
+                bool premature = false;
+                link.BeforeReply = () => { if (client.IsConnected) premature = true; };
+                var first = client.Connect();
+                Check(name + " 首次握手完成前不得就绪", first.IsSuccess && !premature
+                    && client.IsConnected && link.Frames == frames, first.ErrorMsg);
+                link.DisconnectServer();
+                bool ready = SpinWait.SpinUntil(() => link.Connections >= 2 && client.IsConnected, 4500);
+                Check(name + " 自动重连必须重做完整握手", ready && link.Frames == 2 * frames,
+                    "连接=" + link.Connections + " 帧=" + link.Frames);
+                client.Disconnect();
+                Check(name + " 断开清除协商结果", !client.IsConnected && (siemens
+                    ? s7.NegotiatedPduLength == 0 : !fins.IsHandshaked && fins.Sa1 == 0 && fins.Da1 == 0), "");
+                link.ChangeReply = bytes => new byte[0];
+                var failed = client.Connect();
+                Check(name + " 重新握手失败时关闭传输", !failed.IsSuccess && !client.IsConnected && !link.IsConnected,
+                    failed.ErrorMsg);
+                link.ConnectServer();
+                int before = link.Frames;
+                var read = client.ReadWord(PlcAddress.Word(siemens ? MemoryArea.M : MemoryArea.D, 0));
+                Check(name + " 仅传输接通不能发送业务帧", !read.IsSuccess && link.Frames == before, read.ErrorMsg);
+                client.Disconnect();
+
+                link.ChangeReply = bytes => throw new System.IO.InvalidDataException("握手帧头无效");
+                var invalid = client.Connect();
+                Check(name + " 握手定帧错误属于协议错误", invalid.Kind == ErrorKind.Protocol
+                    && !client.IsConnected && !link.IsConnected, invalid.ErrorMsg);
+                link.ChangeReply = bytes => throw new TimeoutException("握手超时");
+                var timeout = client.Connect();
+                Check(name + " 握手超时仍属于传输错误", timeout.Kind == ErrorKind.Transport
+                    && !client.IsConnected && !link.IsConnected, timeout.ErrorMsg);
+
+                if (siemens)
+                {
+                    link.ChangeReply = bytes => new byte[] { 3, 0, 0, 7, 2, 0xD0, 0 };
+                    var cut = client.Connect();
+                    Check("S7 缺少目标引用的 COTP 确认不越界", cut.Kind == ErrorKind.Protocol
+                        && !link.IsConnected, cut.ErrorMsg);
+                    link.ChangeReply = bytes => { if (bytes.Length == 27) bytes[12] ^= 1; return bytes; };
+                    var stale = client.Connect();
+                    Check("S7 不接受其他请求的 Setup 应答", stale.Kind == ErrorKind.Protocol
+                        && !link.IsConnected && !s7.IsSessionEstablished, stale.ErrorMsg);
+                    client.Disconnect();
+                    link.ChangeReply = bytes => { if (bytes.Length == 27) bytes[25] = bytes[26] = 0; return bytes; };
+                    var empty = client.Connect();
+                    Check("S7 不以零长度 PDU 建立会话", empty.Kind == ErrorKind.Protocol
+                        && !link.IsConnected && !s7.IsSessionEstablished, empty.ErrorMsg);
+                }
+                else
+                {
+                    link.ChangeReply = bytes => BuildFinsResponse(new byte[2], new byte[2]);
+                    var business = client.Connect();
+                    Check("FINS 读写应答不能代替握手", business.Kind == ErrorKind.Protocol
+                        && !link.IsConnected && !fins.IsHandshaked, business.ErrorMsg);
+                    client.Disconnect();
+                    link.ChangeReply = bytes => { bytes[11] = 2; return bytes; };
+                    var wrong = client.Connect();
+                    Check("FINS 节点响应长度正确也要检查命令字", wrong.Kind == ErrorKind.Protocol
+                        && !link.IsConnected && !fins.IsHandshaked, wrong.ErrorMsg);
+                    client.Disconnect();
+                    link.ChangeReply = bytes => { bytes[11] = 1; return bytes; };
+                    var reply = client.Connect();
+                    Check("FINS 兼容命令字为 1 的节点响应", reply.IsSuccess && client.IsConnected
+                        && fins.Sa1 == 2 && fins.Da1 == 1, reply.ErrorMsg);
                 }
             }
             finally { client.Disconnect(); server.CloseServer(); }
