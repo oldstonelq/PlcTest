@@ -6,4 +6,7 @@
   <Project Path="PlcTest.csproj" Id="ce98231f-3546-483d-875d-c743a95165d3">
     <Platform Solution="*|x64" Project="x64" />
   </Project>
+  <Project Path="Tests/PlcTest.SmokeTest/PlcTest.SmokeTest.csproj">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
 </Solution>

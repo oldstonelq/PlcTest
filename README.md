@@ -8,7 +8,7 @@
 | 程序集 / 根命名空间 | `PlcTest` |
 | 运行环境 | .NET Framework 4.7.2 · WinForms（`OutputType=WinExe`） |
 | 第三方依赖 | 无，只用 BCL |
-| 解决方案 | `PlcTest.slnx` |
+| 解决方案 | `PLCTest.slnx`（主程序 + 冒烟测试） |
 
 ## 目录
 
@@ -211,11 +211,11 @@ ProtocolOptions（键值袋）→ Builder.UseOptions(options) → IProtocolOptio
 
 ## 快速开始
 
-环境：Visual Studio 2019 及以上，或装有 .NET Framework 4.7.2 Developer Pack 的 MSBuild。
+环境：Windows 和 .NET Framework 4.7.2 Developer Pack。打开整个解决方案需要支持 `.slnx` 的 Visual Studio 或 .NET SDK；也可以用 MSBuild 单独编译主工程。
 
 ```powershell
 # 用 Visual Studio 打开
-start PlcTest.slnx
+start PLCTest.slnx
 
 # 或者命令行重建
 MSBuild PlcTest.csproj /t:Rebuild /p:Configuration=Debug
@@ -346,6 +346,7 @@ PLCClient/
 │  ├─ PlcServer/                   PlcServerBase（公共骨架）+ 四个模拟服务
 │  │                               Melsec / Inovance / Omron / Siemens
 │  └─ PlcServerBuilder.cs          服务端建造者（结构同客户端 Builder，Build 按接口分派）
+├─ Tests/PlcTest.SmokeTest/        控制台回归测试，包含WinForms 测试
 ├─ View/                           界面层，按「是不是可视控件」分三个目录
 │  ├─ Forms/                       MainForm / ConnectSettingsForm / PlcWorkspaceForm / PlcServerWorkspaceForm
 │  ├─ Controls/                    MGroupBox（自绘分组框）/ FrameLogView（报文视图）/
@@ -387,12 +388,11 @@ PLCClient/
 
 ## 冒烟验证
 
-`Tests/PlcTest.SmokeTest` 是一个不依赖测试框架的控制台工程（**不在 `PlcTest/` 仓库内**，随便删）。当前 **600 项断言全部通过、0 失败（2026-11-10 基线）**：
+`Tests/PlcTest.SmokeTest` 是随解决方案交付的 .NET Framework 4.7.2 控制台测试，不使用 `dotnet test`。在 Windows 上安装支持 `.slnx` 的 .NET SDK 和 .NET Framework 4.7.2 开发包后，从仓库根目录执行：
 
 ```powershell
-cd Tests/PlcTest.SmokeTest
-dotnet build -c Release
-dotnet run -c Release --no-build
+dotnet build .\PLCTest.slnx -c Release
+.\Tests\PlcTest.SmokeTest\bin\Release\net472\PlcTest.SmokeTest.exe
 ```
 
 覆盖范围：
