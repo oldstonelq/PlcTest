@@ -239,18 +239,26 @@ namespace PlcTest.Client.PlcClient
             => Execute(address, AreaAccess.Word, a => ReadSegments<short>(a, _communicationProtocol.ParseReadWordResponse));
 
         public Result<bool> WriteBitArray(PlcAddress address, bool[] values)
-            => Execute(address, AreaAccess.Bit, a => WriteSegments(a, values, _communicationProtocol.GetWriteBitData));
+            => Write(address, AreaAccess.Bit, values, _communicationProtocol.GetWriteBitData);
 
         public Result<bool> WriteWordArray(PlcAddress address, short[] values)
-            => Execute(address, AreaAccess.Word, a => WriteSegments(a, values, _communicationProtocol.GetWriteWordData));
+            => Write(address, AreaAccess.Word, values, _communicationProtocol.GetWriteWordData);
+
+        private Result<bool> Write<T>(PlcAddress address, AreaAccess access, T[] values, Func<T[], byte[]> encode)
+        {
+            var result = Execute(address, access, a => WriteSegments(a, values, encode));
+            // 门禁、规划或组包阶段失败：还没把本段交给传输层。
+            if (!result.Outcome.HasValue) result.Outcome = WriteOutcome.NotSent;
+            return result;
+        }
 
         private static Result<T> First<T>(Result<T[]> result)
         {
             if (!result.IsSuccess)
-                return new Result<T> { ErrorMsg = result.ErrorMsg, Kind = result.Kind, EndCode = result.EndCode };
+                return result.CopyFailure<T>();
             if (result.Data == null || result.Data.Length == 0)
                 return ProtocolError<T>("响应未包含请求的数据");
-            return Result<T>.Success(result.Data[0]);
+            return new Result<T> { IsSuccess = true, Data = result.Data[0], CompletedPoints = result.CompletedPoints };
         }
 
         private Result<T> Execute<T>(PlcAddress address, AreaAccess access, Func<PlcAddress, Result<T>> operation)
@@ -276,14 +284,36 @@ namespace PlcTest.Client.PlcClient
             }
         }
 
-        private Result<T> Exchange<T>(Func<byte[]> build, Func<byte[], Result<T>> parse)
+        private Result<T> Exchange<T>(Func<byte[]> build, Func<byte[], Result<T>> parse, bool write)
         {
-            byte[] packet = build();
-            if (packet == null || packet.Length == 0) return ProtocolError<T>("请求报文为空");
-            if (!IsConnected) return Result<T>.Fail("PLC 会话已断开", ErrorKind.Transport);
-            if (!TrySendAndReceive(packet, out var response, out var error, out var kind))
-                return Result<T>.Fail(error, kind);
-            return parse(response) ?? ProtocolError<T>("协议未返回解析结果");
+            bool attempted = false;
+            Result<T> result;
+            try
+            {
+                byte[] packet = build();
+                if (packet == null || packet.Length == 0) return ProtocolError<T>("请求报文为空");
+                if (!IsConnected) return Result<T>.Fail("PLC 会话已断开", ErrorKind.Transport);
+                attempted = true;
+                if (!TrySendAndReceive(packet, out var response, out var error, out var kind))
+                    result = Result<T>.Fail(error, kind);
+                else
+                {
+                    string mismatch = (Protocol as IResponseMatcher)?.MatchResponse(packet, response);
+                    result = mismatch != null ? ProtocolError<T>(mismatch)
+                        : parse(response) ?? ProtocolError<T>("协议未返回解析结果");
+                }
+                if (!result.IsSuccess && result.Kind == ErrorKind.None) result.Kind = ErrorKind.Protocol;
+            }
+            catch (Exception ex)
+            {
+                result = ProtocolError<T>(ex.Message);
+            }
+            if (write)
+            {
+                result.Outcome = !attempted ? WriteOutcome.NotSent : result.IsSuccess ? WriteOutcome.Confirmed
+                    : result.Kind == ErrorKind.DeviceEndCode ? WriteOutcome.Rejected : WriteOutcome.Unknown;
+            }
+            return result;
         }
 
         private Result<T[]> ReadSegments<T>(PlcAddress address, Func<byte[], int, Result<T[]>> parse)
@@ -292,24 +322,28 @@ namespace PlcTest.Client.PlcClient
             var layout = AddressLayout.For(Protocol);
             T[] all = plan.Count > 1 ? new T[layout.ElementCount(address)] : null;
             int at = 0;
+            int completed = 0;
             for (int i = 0; i < plan.Count; i++)
             {
                 PlcAddress part = plan[i];
                 var one = Exchange(() => Protocol.BuildCompletePack(Protocol.BuildReadData(part)),
-                    response => parse(response, part.Length));
+                    response => parse(response, part.Length), false);
                 int count = layout.ElementCount(part);
                 if (one.IsSuccess && (one.Data == null || one.Data.Length != count))
                     one = ProtocolError<T[]>($"响应数据数量与预期的 {count} 个值不符");
                 if (!one.IsSuccess)
                 {
+                    one.CompletedPoints = completed;
+                    one.FailedSegment = i + 1;
                     if (plan.Count > 1) one.ErrorMsg = $"第 {i + 1}/{plan.Count} 段读取失败：{one.ErrorMsg}";
                     return one;
                 }
+                completed += part.Length;
                 if (plan.Count == 1) all = one.Data;
                 else Array.Copy(one.Data, 0, all, at, count);
                 at += count;
             }
-            return Result<T[]>.Success(all);
+            return new Result<T[]> { IsSuccess = true, Data = all, CompletedPoints = completed };
         }
 
         private Result<bool> WriteSegments<T>(PlcAddress address, T[] values, Func<T[], byte[]> encode)
@@ -323,6 +357,7 @@ namespace PlcTest.Client.PlcClient
             var plan = PlanSegments(address, true);
 
             int at = 0;
+            int completed = 0;
             for (int i = 0; i < plan.Count; i++)
             {
                 PlcAddress part = plan[i];
@@ -336,14 +371,17 @@ namespace PlcTest.Client.PlcClient
                     }
                     at += slice.Length;
                     return Protocol.BuildCompletePack(Protocol.BuildWriteData(part, encode(slice)));
-                }, Protocol.ParseWriteResponse);
+                }, Protocol.ParseWriteResponse, true);
                 if (!one.IsSuccess)
                 {
+                    one.CompletedPoints = completed;
+                    one.FailedSegment = i + 1;
                     if (plan.Count > 1) one.ErrorMsg = $"第 {i + 1}/{plan.Count} 段写入失败：{one.ErrorMsg}";
                     return one;
                 }
+                completed += part.Length;
             }
-            return Result<bool>.Success(true);
+            return new Result<bool> { IsSuccess = true, Data = true, CompletedPoints = completed, Outcome = WriteOutcome.Confirmed };
         }
         #endregion
 

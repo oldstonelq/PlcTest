@@ -23,6 +23,15 @@ namespace PlcTest.Models
         DeviceEndCode = 4,
     }
 
+    /// <summary>客户端写入最后一段的状态。已确认的前缀另见 CompletedPoints。</summary>
+    public enum WriteOutcome
+    {
+        NotSent,
+        Confirmed,
+        Rejected,
+        Unknown
+    }
+
     /// <summary>
     /// 返回结果类
     /// </summary>
@@ -45,6 +54,12 @@ namespace PlcTest.Models
         /// 设备结束码（仅 <see cref="ErrorKind.DeviceEndCode"/> 时有值）
         /// </summary>
         public ushort? EndCode { get; set; }
+        /// <summary>客户端连续读写已获确认的逻辑点数，不是数组元素数。</summary>
+        public int CompletedPoints { get; internal set; }
+        /// <summary>失败的段号，从 1 开始；成功或尚未分段时为空。</summary>
+        public int? FailedSegment { get; internal set; }
+        /// <summary>仅客户端写操作填写；Unknown 不表示没写入，不能自动重试。</summary>
+        public WriteOutcome? Outcome { get; internal set; }
         /// <summary>
         /// 返回数据
         /// </summary>
@@ -79,5 +94,17 @@ namespace PlcTest.Models
         /// <returns></returns>
         public static Result<T> DeviceFail(string msg, ushort endCode)
             => new Result<T> { IsSuccess = false, ErrorMsg = msg, Kind = ErrorKind.DeviceEndCode, EndCode = endCode };
+
+        internal static Result<T> ProtocolFail(string message) => Fail(message, ErrorKind.Protocol);
+
+        internal Result<TValue> CopyFailure<TValue>(string message = null)
+        {
+            if (IsSuccess) throw new InvalidOperationException("成功结果不能作为失败转发");
+            return new Result<TValue>
+            {
+                ErrorMsg = message ?? ErrorMsg, Kind = Kind, EndCode = EndCode,
+                CompletedPoints = CompletedPoints, FailedSegment = FailedSegment, Outcome = Outcome
+            };
+        }
     }
 }

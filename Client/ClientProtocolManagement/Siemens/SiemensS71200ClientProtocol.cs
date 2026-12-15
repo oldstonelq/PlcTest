@@ -419,30 +419,30 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
         {
             if (addresses == null)
             {
-                return Result<S7ItemValue[]>.Fail("缺少请求地址，无法确定各项长度");
+                return Result<S7ItemValue[]>.Fail("缺少请求地址，无法确定各项长度", ErrorKind.Validation);
             }
 
             int dataStart;
             string error;
-            if (!TryLocateDataItem(data, out dataStart, out error))
+            if (!TryLocateDataItem(data, out dataStart, out error, out var endCode))
             {
-                return Result<S7ItemValue[]>.Fail(error);
+                return endCode.HasValue ? Result<S7ItemValue[]>.DeviceFail(error, endCode.Value) : Result<S7ItemValue[]>.ProtocolFail(error);
             }
 
             if (data.Length < S7AckDataParamOffset + 2)
             {
-                return Result<S7ItemValue[]>.Fail("响应参数区不完整");
+                return Result<S7ItemValue[]>.ProtocolFail("响应参数区不完整");
             }
             if (data[S7AckDataParamOffset] != 0x04)
             {
-                return Result<S7ItemValue[]>.Fail(
+                return Result<S7ItemValue[]>.ProtocolFail(
                     $"响应功能码 0x{data[S7AckDataParamOffset]:X2} 不是读响应");
             }
 
             int itemCount = data[S7AckDataParamOffset + 1];
             if (itemCount != addresses.Count)
             {
-                return Result<S7ItemValue[]>.Fail(
+                return Result<S7ItemValue[]>.ProtocolFail(
                     $"响应项数 {itemCount} 与请求项数 {addresses.Count} 不一致");
             }
 
@@ -453,7 +453,7 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
             {
                 if (cursor + 2 > data.Length)
                 {
-                    return Result<S7ItemValue[]>.Fail($"第 {i + 1} 项数据项被截断");
+                    return Result<S7ItemValue[]>.ProtocolFail($"第 {i + 1} 项数据项被截断");
                 }
 
                 // 失败项只有 [返回码][错误码] 两字节，没有数据
@@ -470,7 +470,7 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
 
                 if (cursor + 4 > data.Length)
                 {
-                    return Result<S7ItemValue[]>.Fail($"第 {i + 1} 项数据头被截断");
+                    return Result<S7ItemValue[]>.ProtocolFail($"第 {i + 1} 项数据头被截断");
                 }
 
                 byte transportSize = data[cursor + 1];
@@ -478,7 +478,7 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
                 int payloadBytes = (bitLength + 7) / 8;
                 if (cursor + 4 + payloadBytes > data.Length)
                 {
-                    return Result<S7ItemValue[]>.Fail(
+                    return Result<S7ItemValue[]>.ProtocolFail(
                         $"第 {i + 1} 项数据被截断（需要 {payloadBytes} 字节）");
                 }
 
@@ -495,7 +495,7 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
                 {
                     if ((bitLength & 7) != 0)
                     {
-                        return Result<S7ItemValue[]>.Fail(
+                        return Result<S7ItemValue[]>.ProtocolFail(
                             $"第 {i + 1} 项字数据长度 {bitLength} 位不是整字节");
                     }
                     short[] words = new short[payloadBytes / 2];
@@ -507,7 +507,7 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
                 }
                 else
                 {
-                    return Result<S7ItemValue[]>.Fail(
+                    return Result<S7ItemValue[]>.ProtocolFail(
                         $"第 {i + 1} 项传输类型 0x{transportSize:X2} 不支持");
                 }
 
@@ -689,11 +689,13 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
         /// 参数区长度取自 S7 头（第 13–14 字节），所以带错误信息、多变量的响应也能正确定位。
         /// </summary>
         /// <param name="data">完整响应报文</param>
+        /// <param name="endCode">仅已匹配的设备拒绝返回原始错误类和错误码</param>
         /// <param name="dataStart">数据项起点</param>
         /// <param name="error">失败原因</param>
         /// <returns>true 表示报文结构可用</returns>
-        private bool TryLocateDataItem(byte[] data, out int dataStart, out string error)
+        private bool TryLocateDataItem(byte[] data, out int dataStart, out string error, out ushort? endCode)
         {
+            endCode = null;
             dataStart = 0;
             error = null;
 
@@ -713,22 +715,23 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
                 return false;
             }
 
+            // PDU 引用必须与最近一条请求一致，否则可能收到的是上一条命令的迟到响应
+            int pduRef = (data[S7HeaderOffset + 4] << 8) | data[S7HeaderOffset + 5];
+            if (_expectedPduRef != 0 && pduRef != _expectedPduRef)
+            {
+                error = $"PDU 引用不匹配（期望 0x{_expectedPduRef:X4}，收到 0x{pduRef:X4}）";
+                return false;
+            }
+
             // 响应头里的 [错误类][错误码] 非 0 表示 PLC 直接拒了这条作业（地址错、无权限、资源不足…）。
             // 不在这里拦住的话，错误会被当成「读到 0」或「返回码异常」，排障信息全丢。
             byte errorClass = data[S7ErrorClassOffset];
             byte errorCode = data[S7ErrorClassOffset + 1];
             if (errorClass != 0 || errorCode != 0)
             {
+                endCode = (ushort)((errorClass << 8) | errorCode);
                 error = $"PLC 拒绝请求：错误类 0x{errorClass:X2}（{GetS7ErrorClassMsg(errorClass)}），"
                     + $"错误码 0x{errorCode:X2}（{GetS7ErrorMsg(errorCode)}）";
-                return false;
-            }
-
-            // PDU 引用必须与最近一条请求一致，否则可能收到的是上一条命令的迟到响应
-            int pduRef = (data[S7HeaderOffset + 4] << 8) | data[S7HeaderOffset + 5];
-            if (_expectedPduRef != 0 && pduRef != _expectedPduRef)
-            {
-                error = $"PDU 引用不匹配（期望 0x{_expectedPduRef:X4}，收到 0x{pduRef:X4}）";
                 return false;
             }
 
@@ -753,9 +756,9 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
         {
             int dataStart;
             string error;
-            if (!TryLocateDataItem(data, out dataStart, out error))
+            if (!TryLocateDataItem(data, out dataStart, out error, out var endCode))
             {
-                return Result<bool>.Fail(error);
+                return endCode.HasValue ? Result<bool>.DeviceFail(error, endCode.Value) : Result<bool>.ProtocolFail(error);
             }
 
             byte returnCode = data[dataStart];
@@ -767,8 +770,8 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
             // 失败时部分 PLC 会多回 1 字节错误码，有就一起报出来便于对照手册
             byte errorClass = data[dataStart];
             byte errorCode = data.Length > dataStart + 1 ? data[dataStart + 1] : (byte)0x00;
-            return Result<bool>.Fail(
-                $"写入失败：返回码 0x{returnCode:X2}，错误类 0x{errorClass:X2}，错误码 0x{errorCode:X2}（{GetS7ErrorMsg(errorCode)}）");
+            return Result<bool>.DeviceFail(
+                $"写入失败：返回码 0x{returnCode:X2}，错误类 0x{errorClass:X2}，错误码 0x{errorCode:X2}（{GetS7ErrorMsg(errorCode)}）", returnCode);
         }
 
         /// <summary>
@@ -781,16 +784,15 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
         {
             int dataStart;
             string error;
-            if (!TryLocateDataItem(data, out dataStart, out error))
+            if (!TryLocateDataItem(data, out dataStart, out error, out var endCode))
             {
-                return Result<bool[]>.Fail(error);
+                return endCode.HasValue ? Result<bool[]>.DeviceFail(error, endCode.Value) : Result<bool[]>.ProtocolFail(error);
             }
 
             byte returnCode = data[dataStart];
             if (returnCode != 0xFF)
             {
-                return Result<bool[]>.Fail(
-                    $"读取失败：返回码 0x{returnCode:X2}，错误码 0x{data[dataStart + 1]:X2}（{GetS7ErrorMsg(data[dataStart + 1])}）");
+                return Result<bool[]>.DeviceFail($"读取失败：返回码 0x{returnCode:X2}（{GetS7ErrorMsg(returnCode)}）", returnCode);
             }
 
             // 数据项头 4 字节（返回码 / 传输类型 / 位长度），数据从 +4 开始。
@@ -799,7 +801,7 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
             // 反过来，按每点 1 字节回包的模拟器又会让旧实现通过，属于自洽假通过。
             if (data.Length < dataStart + 4)
             {
-                return Result<bool[]>.Fail("响应数据项不完整");
+                return Result<bool[]>.ProtocolFail("响应数据项不完整");
             }
             int payloadStart = dataStart + 4;
             int bitLength = (data[dataStart + 2] << 8) | data[dataStart + 3];
@@ -807,14 +809,14 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
             // 先看位数够不够，再看字节数够不够：两者出错的原因不同，分开报才好定位
             if (bitLength < size)
             {
-                return Result<bool[]>.Fail(
+                return Result<bool[]>.ProtocolFail(
                     $"返回数据长度不足：需要 {size} 位，实收 {bitLength} 位");
             }
 
             int payloadBytes = (bitLength + 7) / 8;
             if (data.Length - payloadStart < payloadBytes)
             {
-                return Result<bool[]>.Fail(
+                return Result<bool[]>.ProtocolFail(
                     $"返回数据长度不足：需要 {payloadBytes} 字节，实收 {data.Length - payloadStart} 字节");
             }
 
@@ -837,23 +839,22 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
         {
             int dataStart;
             string error;
-            if (!TryLocateDataItem(data, out dataStart, out error))
+            if (!TryLocateDataItem(data, out dataStart, out error, out var endCode))
             {
-                return Result<short[]>.Fail(error);
+                return endCode.HasValue ? Result<short[]>.DeviceFail(error, endCode.Value) : Result<short[]>.ProtocolFail(error);
             }
 
             byte returnCode = data[dataStart];
             if (returnCode != 0xFF)
             {
-                return Result<short[]>.Fail(
-                    $"读取失败：返回码 0x{returnCode:X2}，错误码 0x{data[dataStart + 1]:X2}（{GetS7ErrorMsg(data[dataStart + 1])}）");
+                return Result<short[]>.DeviceFail($"读取失败：返回码 0x{returnCode:X2}（{GetS7ErrorMsg(returnCode)}）", returnCode);
             }
 
             int payloadStart = dataStart + 4;
             int expectedBytes = size * 2;
             if (data.Length - payloadStart < expectedBytes)
             {
-                return Result<short[]>.Fail("返回数据长度不足");
+                return Result<short[]>.ProtocolFail("返回数据长度不足");
             }
 
             short[] realData = new short[size];

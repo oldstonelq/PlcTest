@@ -74,7 +74,8 @@
 - **软元件表集中**：四种厂商的软元件代码、位/字能力、编号进制与默认范围都收在 `Protocols/` 的 catalog 里，客户端与服务端查同一份。客户端认得的软元件，服务端就模拟，不会出现「客户端能发、服务端装不认识」。
 - **界面跟着协议走**：`GetSupportedAreas()` 返回当前协议真正支持的区域，两个工作台的软元件列表、三个下拉框、位/字视图形态都由它驱动，**PLC 上不存在的软元件不会出现在选项里**。
 - **协议私有选项统一通道**：见 [协议选项](#协议选项)，不再用 `as 具体协议类` 强制转换来设参数。
-- **错误可分类**：`Result<T>` 带 `ErrorKind`（Validation / Transport / Protocol / DeviceEndCode）与 `EndCode`，调用方不必解析 `ErrorMsg` 字符串。
+- **错误与进度**：客户端 `Result<T>.Kind` 区分 Validation / Transport / Protocol / DeviceEndCode，`EndCode` 保留设备结束码。`CompletedPoints` 是已确认的逻辑点数，`FailedSegment` 是从 1 开始的失败段号，无失败段时为空。
+- **写入结果**：`Outcome` 为 `Confirmed`（已确认）、`NotSent`（未发出）、`Rejected`（设备明确拒绝）或 `Unknown`（已交给传输层但无法确认）。分段失败时它描述失败段，之前已确认的段不会回滚。**应答丢失不等于未写入；先核实设备状态，不要盲目重试。**
 - **依赖注入 + 模板方法**：构造函数都接收通讯接口与协议接口；`TemplateClientProtocol` / `TemplatePlcClient` 是留白的骨架，新增厂商时复制这两个文件往里填。
 - **心跳保活**：`Connect()` 同步建连并返回 `Result`（失败原因直接可见），成功后才起后台心跳线程，1 s 一轮，断线自动重连（`CommunicationPlcClient.HeartBeatLoop`）。
 - **命名约定**（2026-11 统一）：
@@ -258,8 +259,9 @@ else
     Console.WriteLine("读取失败：" + read.ErrorMsg);
 }
 
-client.WriteWord(PlcAddress.Word(MemoryArea.D, 100), 1234);
-client.WriteBit(PlcAddress.Bit(MemoryArea.M, 10), true);
+var write = client.WriteWord(PlcAddress.Word(MemoryArea.D, 100), 1234);
+if (!write.IsSuccess)
+    Console.WriteLine($"{write.Outcome}，已确认 {write.CompletedPoints} 点：{write.ErrorMsg}");
 
 client.Disconnect();
 ```
@@ -406,6 +408,7 @@ dotnet build .\PLCTest.slnx -c Release
 
 - **客户端协议帧**：3E/4E Binary、3E ASCII、1E Binary/ASCII、Modbus TCP/RTU、西门子 TPKT 的帧长推断与逐字节构帧（含 S7 两段握手、DB 区、多变量、位写打包）
 - **服务端端到端往返（10 种协议）**：客户端组包 → 服务端解析 → 服务端响应 → 客户端解析，并校验帧长判定 = 实际请求长度；S7 额外覆盖多变量跨区/跨 DB、越界项独立报错、PDU 分段（3 帧读、2 帧写）
+- **会话与故障注入**：并发读写、S7 / FINS 重连握手、日志异常、响应归属、设备拒绝、已写入但应答丢失的分段进度
 - **结构与能力**：位/字门禁与地址归一化、各协议暴露的软元件区域、四份软元件表逐项核对、机型差异、编号范围校验、`Result.ErrorKind` 分类
 - **界面代理测试**：每个可设计控件/窗体用无参构造实例化并遍历控件树（等价于设计器打开时做的事），窗体边框断言「不可调整」
 - **协议选项**：登记表、越界夹取、选项真正落到帧（汇川 Easy 剩 7 个软元件、S7 槽号进 COTP、PDU 长度进 Setup）

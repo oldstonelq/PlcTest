@@ -13,7 +13,7 @@ namespace PlcTest.Client.ClientProtocolManagement.Inovance
     /// Modbus RTU 实现的 Inovance 协议适配器。
     /// 构造 RTU 帧： [UnitId][PDU][CRClo][CRChi]
     /// </summary>
-    public class InovanceModbusRtuClientProtocol : IPlcClientProtocol, IDataFormatConfigurable, IProtocolOptionHost, IAddressLayoutProvider
+    public class InovanceModbusRtuClientProtocol : IPlcClientProtocol, IDataFormatConfigurable, IProtocolOptionHost, IAddressLayoutProvider, IResponseMatcher
     {
         AddressLayout IAddressLayoutProvider.Layout => AddressLayout.Inovance(CpuModel);
 
@@ -295,154 +295,24 @@ namespace PlcTest.Client.ClientProtocolManagement.Inovance
         /// </summary>
         /// <param name="data">返回数据</param>
         /// <returns>返回写入结果</returns>
-        public Result<bool> ParseWriteResponse(byte[] data)
-        {
-            var result = new Result<bool>();
-            if (data == null || data.Length < 5)
-            {
-                result.ErrorMsg = "返回数据长度错误"; return result;
-            }
-            ushort crc = ComputeCrc(data, data.Length - 2);
-            ushort respCrc = (ushort)(data[data.Length - 2] | (data[data.Length - 1] << 8));
-            if (crc != respCrc) 
-            { 
-                result.ErrorMsg = "CRC 校验失败"; 
-                return result;
-            }
-            int pduOffset = 1;
-            byte func = data[pduOffset];
-            if ((func & 0x80) != 0) 
-            {
-                result.ErrorMsg = $"Modbus 异常: 0x{data[pduOffset + 1]:X2}";
-                result.Kind = ErrorKind.DeviceEndCode;
-                result.EndCode = data[pduOffset + 1];
-                return result; 
-            }
-            // 写响应应回显请求功能码：单线圈/单寄存器/多线圈/多寄存器
-            if (func != 0x05 && func != 0x06 && func != 0x0F && func != 0x10)
-            {
-                result.ErrorMsg = "功能码不匹配";
-                return result;
-            }
-            result.IsSuccess = true; 
-            result.Data = true; 
-            return result;
-        }
-        /// <summary>
-        /// 解析读位数据返回
-        /// </summary>
-        /// <param name="data">返回数据</param>
-        /// <param name="size">要读取的点数</param>
-        /// <returns>位数据数组</returns>
-        public Result<bool[]> ParseReadBitResponse(byte[] data, int size)
-        {
-            var result = new Result<bool[]>();
-            if (data == null || data.Length < 5) 
-            { 
-                result.ErrorMsg = "返回数据长度错误";
-                return result;
-            }
-            ushort crc = ComputeCrc(data, data.Length - 2);
-            ushort respCrc = (ushort)(data[data.Length - 2] | (data[data.Length - 1] << 8));
-            if (crc != respCrc) 
-            { 
-                result.ErrorMsg = "CRC 校验失败";
-                return result; 
-            }
-            int pduOffset = 1;
-            byte func = data[pduOffset];
-            if ((func & 0x80) != 0) 
-            {
-                result.ErrorMsg = $"Modbus 异常: 0x{data[pduOffset + 1]:X2}";
-                result.Kind = ErrorKind.DeviceEndCode;
-                result.EndCode = data[pduOffset + 1]; 
-                return result; 
-            }
-            if (func != 0x01) 
-            { 
-                result.ErrorMsg = "功能码不匹配"; 
-                return result; 
-            }
-            byte byteCount = data[pduOffset + 1];
-            if (data.Length < pduOffset + 2 + byteCount + 2)
-            { 
-                result.ErrorMsg = "返回数据长度不足";
-                return result; }
-            // 字节数必须覆盖期望点数，否则按点数循环会越界读
-            if (byteCount < (size + 7) / 8)
-            {
-                result.ErrorMsg = "返回字节数与期望不符";
-                return result;
-            }
+        public Result<bool> ParseWriteResponse(byte[] data) => ValidateResponse(data, 0);
 
-            bool[] bits = new bool[size];
-            for (int i = 0; i < size; i++) 
-            { 
-                int b = i / 8; int bit = i % 8;
-                bits[i] = (data[pduOffset + 2 + b] & (1 << bit)) != 0; 
-            }
-            result.IsSuccess = true;
-            result.Data = bits;
-            return result;
-        }
-        /// <summary>
-        /// 解析读字数据返回
-        /// </summary>
-        /// <param name="data">返回数据</param>
-        /// <param name="size">要读取的字数</param>
-        /// <returns>字数据数组</returns>
+        public Result<bool[]> ParseReadBitResponse(byte[] data, int size)
+            => ModbusResponse.Bits(data, 1, size, ValidateResponse(data, 1));
+
         public Result<short[]> ParseReadWordResponse(byte[] data, int size)
+            => ModbusResponse.Words(data, 1, size, ValidateResponse(data, 3));
+
+        string IResponseMatcher.MatchResponse(byte[] request, byte[] response)
+            => ModbusResponse.Match(request, response, 1, 2);
+
+        private Result<bool> ValidateResponse(byte[] data, int function)
         {
-            var result = new Result<short[]>();
-            if (data == null || data.Length < 5)
-            { 
-                result.ErrorMsg = "返回数据长度错误";
-                return result;
-            }
-            ushort crc = ComputeCrc(data, data.Length - 2);
-            ushort respCrc = (ushort)(data[data.Length - 2] | (data[data.Length - 1] << 8));
-            if (crc != respCrc) 
-            { 
-                result.ErrorMsg = "CRC 校验失败";
-                return result; 
-            }
-            int pduOffset = 1;
-            byte func = data[pduOffset];
-            if ((func & 0x80) != 0) 
-            { 
-                result.ErrorMsg = $"Modbus 异常: 0x{data[pduOffset + 1]:X2}";
-                result.Kind = ErrorKind.DeviceEndCode;
-                result.EndCode = data[pduOffset + 1];
-                return result;
-            }
-            if (func != 0x03) 
-            { 
-                result.ErrorMsg = "功能码不匹配";
-                return result;
-            }
-            byte byteCount = data[pduOffset + 1];
-            if (data.Length < pduOffset + 2 + byteCount + 2)
-            { 
-                result.ErrorMsg = "返回数据长度不足"; 
-                return result;
-            }
-            // 按实际返回的字节数解析：32 位软元件（如汇川 C200–C255）每点返回两个寄存器，
-            // 若只按请求点数截断，32 位值会被砍掉一半。
-            int regCount = byteCount / 2;
-            if (regCount < size)
-            {
-                result.ErrorMsg = "返回字节数与期望不符";
-                return result;
-            }
-            short[] regs = new short[regCount];
-            for (int i = 0; i < regCount; i++)
-            {
-                int idx = pduOffset + 2 + i * 2;
-                regs[i] = (short)((data[idx] << 8) | data[idx + 1]);
-            }
-            result.IsSuccess = true;
-            result.Data = regs;
-            return result;
+            if (data == null || data.Length < 5 || data[0] != _unitId)
+                return Result<bool>.ProtocolFail("RTU 单元 ID 或响应长度错误");
+            if (ComputeCrc(data, data.Length - 2) != BitConverter.ToUInt16(data, data.Length - 2))
+                return Result<bool>.ProtocolFail("CRC 校验失败");
+            return ModbusResponse.Validate(data, 1, 2, function);
         }
         /// <summary>
         /// 获取CRC校验码

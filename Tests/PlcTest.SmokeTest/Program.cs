@@ -100,6 +100,7 @@ namespace PlcTest.SmokeTest
             TestReconnect(false);
             TestTcpFraming();
             TestAddressLayout();
+            TestWriteProgress();
 
             Console.WriteLine();
             Console.WriteLine(_failed == 0 ? "全部通过" : $"失败 {_failed} 项");
@@ -414,6 +415,8 @@ namespace PlcTest.SmokeTest
             // 头部错误类/错误码非 0：PLC 直接拒了这条作业，数据区根本没有内容
             byte[] headerError = BuildS7DataResponse(read10, new byte[0], 0x81, 0x04);
             var parsedHeaderError = client.ParseReadWordResponse(headerError, 2);
+            Check("S7 作业拒绝保留错误类和错误码", parsedHeaderError.Kind == ErrorKind.DeviceEndCode
+                && parsedHeaderError.EndCode == 0x8104, parsedHeaderError.ErrorMsg);
             Check("S7 头部错误类 0x81/0x04 → 带出错误类而不是「返回码异常」",
                 !parsedHeaderError.IsSuccess
                 && (parsedHeaderError.ErrorMsg ?? "").Contains("0x81")
@@ -4523,6 +4526,15 @@ namespace PlcTest.SmokeTest
 
         private static void TestErrorModel()
         {
+            // 设备拒绝时没有成功数据区，不能因为缺少它而丢掉结束码。
+            var error = ResponseWithEndCode(5).Take(11).ToArray();
+            error[7] = 2;
+            Check("MC 错误响应无需附带读数据", new MelsecMc3EBinaryClientProtocol().ParseReadWordResponse(error, 2).EndCode == 5
+                && new MelsecMc1EBinaryClientProtocol().ParseReadBitResponse(new byte[] { 0x80, 5 }, 2).EndCode == 5
+                && new MelsecMc1EAsciiClientProtocol().ParseReadWordResponse(System.Text.Encoding.ASCII.GetBytes("8105"), 2).EndCode == 5, "");
+            Check("MC 位数据截断不得补零成功", !new MelsecMc3EBinaryClientProtocol().ParseReadBitResponse(ResponseWithEndCode(0), 10).IsSuccess, "");
+            var bad = new InovanceModbusTcpClientProtocol().ParseWriteResponse(new byte[9]);
+            Check("直接调用协议解析器也标明 Protocol", bad.Kind == ErrorKind.Protocol, bad.ErrorMsg);
             // 1. 设备回了非零结束码
             var holder = new CaptureCommunication { ResponseOverride = ResponseWithEndCode(1) };
             var client = new CommunicationPlcClient(holder, new MelsecMc3EBinaryClientProtocol());

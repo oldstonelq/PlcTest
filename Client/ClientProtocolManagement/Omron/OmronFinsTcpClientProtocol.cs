@@ -12,7 +12,7 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
     /// 两层结构：外层 FINS/TCP 外壳（16 字节）+ 内层 FINS 帧（10 字节头 + 指令代码 + 参数）。
     /// 依据 OMRON W342《FINS 通信指令手册》第 5 章；外层封装参考 FINS/TCP 网关约定。
     /// </summary>
-    public class OmronFinsTcpClientProtocol : IPlcClientProtocol, IDataFormatConfigurable, IOmronFinsClientProtocol, IProtocolOptionHost, IClientSessionState
+    public class OmronFinsTcpClientProtocol : IPlcClientProtocol, IDataFormatConfigurable, IOmronFinsClientProtocol, IProtocolOptionHost, IClientSessionState, IResponseMatcher
     {
         /// <summary>外层 FINS/TCP 头长度</summary>
         public const int OuterHeaderLength = 16;
@@ -440,9 +440,9 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
         {
             string error;
             int offset;
-            if (!TryValidateResponse(data, out error, out offset))
+            if (!TryValidateResponse(data, out error, out offset, out var code))
             {
-                return Fail<bool>(error, data);
+                return code.HasValue ? Result<bool>.DeviceFail(error, code.Value) : Result<bool>.ProtocolFail(error);
             }
 
             Result<bool> result = new Result<bool>();
@@ -458,16 +458,15 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
         {
             string error;
             int offset;
-            if (!TryValidateResponse(data, out error, out offset))
+            if (!TryValidateResponse(data, out error, out offset, out var code))
             {
-                return Fail<bool[]>(error, data);
+                return code.HasValue ? Result<bool[]>.DeviceFail(error, code.Value) : Result<bool[]>.ProtocolFail(error);
             }
 
             Result<bool[]> result = new Result<bool[]>();
             if (data.Length < offset + size)
             {
-                result.ErrorMsg = $"返回数据不足：需要 {size} 字节，实际 {data.Length - offset} 字节";
-                return result;
+                return Result<bool[]>.ProtocolFail($"返回数据不足：需要 {size} 字节，实际 {data.Length - offset} 字节");
             }
 
             bool[] bits = new bool[size];
@@ -488,16 +487,15 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
         {
             string error;
             int offset;
-            if (!TryValidateResponse(data, out error, out offset))
+            if (!TryValidateResponse(data, out error, out offset, out var code))
             {
-                return Fail<short[]>(error, data);
+                return code.HasValue ? Result<short[]>.DeviceFail(error, code.Value) : Result<short[]>.ProtocolFail(error);
             }
 
             Result<short[]> result = new Result<short[]>();
             if (data.Length < offset + size * 2)
             {
-                result.ErrorMsg = $"返回数据不足：需要 {size * 2} 字节，实际 {data.Length - offset} 字节";
-                return result;
+                return Result<short[]>.ProtocolFail($"返回数据不足：需要 {size * 2} 字节，实际 {data.Length - offset} 字节");
             }
 
             short[] words = new short[size];
@@ -515,8 +513,9 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
         /// 校验响应：两层错误码都要查——外层是传输/握手错误，内层结束码是命令执行错误。
         /// 只有两层都通过，offset 才是数据起点。
         /// </summary>
-        private bool TryValidateResponse(byte[] data, out string error, out int dataOffset)
+        private bool TryValidateResponse(byte[] data, out string error, out int dataOffset, out ushort? code)
         {
+            code = null;
             error = null;
             dataOffset = ResponseHeaderLength;
 
@@ -525,9 +524,9 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
                 error = $"响应长度不足：至少需要 {ResponseHeaderLength} 字节，实际 {(data == null ? 0 : data.Length)}";
                 return false;
             }
-            if (data[0] != 'F' || data[1] != 'I' || data[2] != 'N' || data[3] != 'S')
+            if (GetResponseFrameLength(null, data, data.Length) != data.Length)
             {
-                error = "响应不是 FINS 报文（定界符不符）";
+                error = "FINS 响应定界符或长度错误";
                 return false;
             }
 
@@ -544,6 +543,7 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
             int endCode = (data[endCodeOffset] << 8) | data[endCodeOffset + 1];
             if (endCode != 0)
             {
+                code = (ushort)endCode;
                 error = $"FINS 命令执行失败，结束代码 0x{endCode:X4}";
                 return false;
             }
@@ -551,21 +551,11 @@ namespace PlcTest.Client.ClientProtocolManagement.Omron
             return true;
         }
 
-        private static Result<T> Fail<T>(string message, byte[] data)
+        string IResponseMatcher.MatchResponse(byte[] request, byte[] response)
         {
-            Result<T> result = new Result<T>();
-            result.ErrorMsg = message;
-            if (data != null && data.Length >= ResponseHeaderLength)
-            {
-                int endCodeOffset = OuterHeaderLength + FinsHeaderLength + CommandLength;
-                int endCode = (data[endCodeOffset] << 8) | data[endCodeOffset + 1];
-                if (endCode != 0)
-                {
-                    result.Kind = ErrorKind.DeviceEndCode;
-                    result.EndCode = (ushort)endCode;
-                }
-            }
-            return result;
+            if (response.Length < ResponseHeaderLength) return "FINS 响应过短";
+            return request[25] == response[25] && request[26] == response[26] && request[27] == response[27]
+                ? null : "FINS 响应 SID 或命令码不符";
         }
 
         /// <summary>从字节数组按大端读一个 32 位无符号整数。</summary>

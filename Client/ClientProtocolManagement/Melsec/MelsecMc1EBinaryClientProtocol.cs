@@ -202,72 +202,10 @@ namespace PlcTest.Client.ClientProtocolManagement.Melsec
         /// </summary>
         /// <param name="data">返回数据</param>
         /// <returns>返回写入结果</returns>
-        public Result<bool> ParseWriteResponse(byte[] data)
-        {
-            // 响应格式：副标题(1) + 结束代码(1)
-            if (data == null || data.Length < 2)
-                return Result<bool>.Fail("响应数据过短。");
+        public Result<bool> ParseWriteResponse(byte[] data) => McResponse.Binary1E.ParseWrite(data);
 
-            // 1E 的结束代码只有 1 字节，读成 16 位会把相邻数据吞进来
-            byte endCode = data[1];
-            if (endCode == 0)
-                return Result<bool>.Success(true);
-            else
-                return Result<bool>.DeviceFail($"写入失败，结束代码: 0x{endCode:X2}", endCode);
-        }
-        /// <summary>
-        /// 解析读位数据返回
-        /// </summary>
-        /// <param name="data">返回数据</param>
-        /// <param name="size">要读取的点数</param>
-        /// <returns>位数据数组</returns>
-        public Result<bool[]> ParseReadBitResponse(byte[] data, int size)
-        {
-            // 响应格式：副标题(1) + 结束代码(1) + 位数据（每字节 2 点：高 4 位=偶数位，低 4 位=奇数位）
-            int dataLen = (size + 1) / 2;
-            if (data == null || data.Length < 2 + dataLen)
-                return Result<bool[]>.Fail("响应数据长度不足。");
+        public Result<bool[]> ParseReadBitResponse(byte[] data, int size) => McResponse.Binary1E.ParseBits(data, size);
 
-            byte endCode = data[1];
-            if (endCode != 0)
-                return Result<bool[]>.DeviceFail($"读取失败，结束代码: 0x{endCode:X2}", endCode);
-
-            bool[] bits = new bool[size];
-            for (int i = 0; i < size; i++)
-            {
-                byte val = data[2 + i / 2];
-                bits[i] = (i % 2 == 0) ? (val & 0x10) != 0 : (val & 0x01) != 0;
-            }
-
-            return Result<bool[]>.Success(bits);
-        }
-        /// <summary>
-        /// 解析读字数据返回
-        /// </summary>
-        /// <param name="data">返回数据</param>
-        /// <param name="size">要读取的字数</param>
-        /// <returns>字数据数组</returns>
-        public Result<short[]> ParseReadWordResponse(byte[] data, int size)
-        {
-            // 响应格式：副标题(1) + 结束代码(1) + 数据(size * 2字节)
-            int dataLen = size * 2;
-            if (data == null || data.Length < 2 + dataLen)
-                return Result<short[]>.Fail("响应数据长度不足。");
-
-            byte endCode = data[1];
-            if (endCode != 0)
-                return Result<short[]>.DeviceFail($"读取失败，结束代码: 0x{endCode:X2}", endCode);
-
-            short[] values = new short[size];
-            for (int i = 0; i < size; i++)
-            {
-                byte[] wordBytes = new byte[2];
-                Array.Copy(data, 2 + i * 2, wordBytes, 0, 2);
-                if (!BitConverter.IsLittleEndian)
-                    Array.Reverse(wordBytes);
-                values[i] = BitConverter.ToInt16(wordBytes, 0);
-            }
-            return Result<short[]>.Success(values);
-        }
+        public Result<short[]> ParseReadWordResponse(byte[] data, int size) => McResponse.Binary1E.ParseWords(data, size);
     }
 }

@@ -112,10 +112,63 @@ namespace PlcTest.SmokeTest
                 server.FrameLogged += frame => { if (frame.HasData) frame.Data[0] ^= 0xff; };
                 var snapshot = client.ReadWord(address);
                 Check("日志数据是快照，不能篡改通讯帧", snapshot.IsSuccess && snapshot.Data == 3456, snapshot.ErrorMsg);
+                link.ChangeReply = bytes => { bytes[1] ^= 1; return bytes; };
+                var mismatch = client.WriteWord(address, 123);
+                Check("事务不匹配不是明确拒绝，写入可能已生效", !mismatch.IsSuccess && mismatch.Kind == ErrorKind.Protocol
+                    && mismatch.Outcome == WriteOutcome.Unknown && server.ReadWord(address).Data == 123, mismatch.ErrorMsg);
+                link.ChangeReply = bytes => { bytes[11] ^= 1; return bytes; };
+                var echo = client.WriteWord(address, 13);
+                Check("Modbus 写回显与请求不符不能确认为成功", !echo.IsSuccess && echo.Kind == ErrorKind.Protocol
+                    && echo.Outcome == WriteOutcome.Unknown, echo.ErrorMsg);
+                link.ChangeReply = null;
                 link.BeforeReply = () => throw new TimeoutException("测试超时");
                 var timeout = client.ReadWord(address);
                 Check("接收真实超时仍报告传输失败", !timeout.IsSuccess && timeout.Kind == ErrorKind.Transport
                     && timeout.ErrorMsg.Contains("测试超时"), timeout.ErrorMsg);
+            }
+            finally { client.Disconnect(); server.CloseServer(); }
+        }
+
+        private static void TestWriteProgress()
+        {
+            var wire = new LoopbackServerCommunication();
+            var link = new SessionLink(wire);
+            var server = new S7PlcServer(wire, new SiemensS71200ServerProtocol());
+            var protocol = new SiemensS71200ClientProtocol();
+            var client = new S7PlcClient(link, protocol);
+            server.OpenServer();
+            try
+            {
+                var address = PlcAddress.Word(MemoryArea.M, 0, null, 1000);
+                var values = new short[address.Length];
+                var offline = client.WriteWordArray(address, values);
+                Check("未就绪写入标记为未发送", offline.Kind == ErrorKind.Transport && offline.Outcome == WriteOutcome.NotSent
+                    && offline.CompletedPoints == 0 && link.Frames == 0, offline.ErrorMsg);
+                client.Connect();
+                var invalid = client.WriteWordArray(address, new short[1]);
+                Check("长度错误未发送", invalid.Kind == ErrorKind.Validation && invalid.Outcome == WriteOutcome.NotSent
+                    && !invalid.FailedSegment.HasValue && link.Frames == 2, invalid.ErrorMsg);
+                var plan = protocol.PlanWrite(address);
+                int prefix = plan[0].Length + plan[1].Length;
+                // 恰有两段可以写进模拟器的 64 KB，第三段越界，由模拟器明确拒绝。
+                var end = PlcAddress.Word(MemoryArea.M, 65536 - prefix * 2, null, values.Length);
+                values[prefix - 1] = 9;
+                var rejected = client.WriteWordArray(end, values);
+                Check("第三段被拒绝保留原始结束码、段号、前两段逻辑点数", !rejected.IsSuccess
+                    && rejected.Kind == ErrorKind.DeviceEndCode && rejected.EndCode == 5 && rejected.Outcome == WriteOutcome.Rejected
+                    && rejected.FailedSegment == 3 && rejected.CompletedPoints == prefix
+                    && server.ReadWord(PlcAddress.Word(MemoryArea.M, 65534)).Data == 9, rejected.ErrorMsg);
+                int start = link.Frames;
+                link.BeforeReply = () => { if (link.Frames == start + 2) throw new TimeoutException("应答丢失"); };
+                values[plan[0].Length] = 11;
+                var lost = client.WriteWordArray(address, values);
+                Check("第二段已生效但无应答，只报告第一段已确认，不重试", !lost.IsSuccess && lost.Kind == ErrorKind.Transport
+                    && lost.Outcome == WriteOutcome.Unknown && lost.FailedSegment == 2 && lost.CompletedPoints == plan[0].Length
+                    && link.Frames == start + 2 && server.ReadWord(plan[1]).Data == 11, lost.ErrorMsg);
+                link.BeforeReply = null;
+                var done = client.WriteWordArray(address, values);
+                Check("全部确认时报告总点数", done.IsSuccess && done.CompletedPoints == address.Length
+                    && done.Outcome == WriteOutcome.Confirmed && !done.FailedSegment.HasValue, done.ErrorMsg);
             }
             finally { client.Disconnect(); server.CloseServer(); }
         }

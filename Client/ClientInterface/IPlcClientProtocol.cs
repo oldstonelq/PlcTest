@@ -9,6 +9,12 @@ namespace PlcTest.Client.ClientInterface
         void ResetSession();
     }
 
+    /// <summary>需要原始请求才能判定响应归属的协议，在解析前直接核对本次报文。</summary>
+    internal interface IResponseMatcher
+    {
+        string MatchResponse(byte[] request, byte[] response);
+    }
+
     /// <summary>
     /// 协议接口
     /// </summary>

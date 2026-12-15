@@ -74,6 +74,7 @@
     <Compile Include="Protocols\ProtocolOptionCatalog.cs" />
     <Compile Include="Client\ClientProtocolManagement\Inovance\InovanceModbusRtuClientProtocol.cs" />
     <Compile Include="Client\ClientProtocolManagement\Inovance\InovanceModbusTcpClientProtocol.cs" />
+    <Compile Include="Client\ClientProtocolManagement\Inovance\ModbusResponse.cs" />
     <Compile Include="Protocols\Melsec1EDeviceCatalog.cs" />
     <Compile Include="Protocols\Melsec3E4EDeviceCatalog.cs" />
     <Compile Include="Client\ClientProtocolManagement\Melsec\MelsecMc1EAsciiClientProtocol.cs" />
@@ -82,6 +83,7 @@
     <Compile Include="Client\ClientProtocolManagement\Melsec\MelsecMc3EBinaryClientProtocol.cs" />
     <Compile Include="Client\ClientProtocolManagement\Melsec\MelsecMc4EAsciiClientProtocol.cs" />
     <Compile Include="Client\ClientProtocolManagement\Melsec\MelsecMc4EBinaryClientProtocol.cs" />
+    <Compile Include="Client\ClientProtocolManagement\Melsec\McResponse.cs" />
     <Compile Include="Protocols\OmronFinsDeviceCatalog.cs" />
     <Compile Include="Client\ClientProtocolManagement\Omron\OmronFinsTcpClientProtocol.cs" />
     <Compile Include="Client\ClientProtocolManagement\Siemens\SiemensS71200ClientProtocol.cs" />
