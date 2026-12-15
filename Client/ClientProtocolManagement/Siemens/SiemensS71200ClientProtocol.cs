@@ -1,4 +1,5 @@
 using PlcTest.Models;
+using PlcTest.Protocols;
 using PlcTest.Tool;
 using PlcTest.Client.ClientInterface;
 using System;
@@ -10,8 +11,10 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
     /// 西门子 S7-1200 通讯协议（S7comm over TPKT+COTP）
     /// </summary>
     public class SiemensS71200ClientProtocol : IPlcClientProtocol, IS7SessionProtocol, IProtocolOptionHost,
-        IS7MultiVarProtocol, IFrameSegmentProtocol, IClientSessionState
+        IS7MultiVarProtocol, IFrameSegmentProtocol, IClientSessionState, IAddressLayoutProvider
     {
+        AddressLayout IAddressLayoutProvider.Layout => AddressLayout.S7;
+
         /// <summary>
         /// COTP 目标 TSAP 里的机架号（0–7）。写错会连不上，报文里的 C2 参数会体现出来。
         /// </summary>
@@ -619,11 +622,7 @@ namespace PlcTest.Client.ClientProtocolManagement.Siemens
             while (done < address.Length)
             {
                 int take = Math.Min(limit, address.Length - done);
-                // Address 是**字节偏移**：位按 done/8 字节推进，字按 done×2 字节推进。
-                // 写成 done 会把第 2 段读到「第 N 个字的一半处」，数据整体错位（拼接结果看着像乱码）
-                int byteShift = address.IsBit ? done / 8 : done * 2;
-                parts.Add(new PlcAddress(address.Area, address.Address + byteShift,
-                    address.IsBit, address.DbNumber, take));
+                parts.Add(AddressLayout.S7.Advance(address, done, take));
                 done += take;
             }
             return parts;

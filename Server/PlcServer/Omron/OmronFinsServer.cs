@@ -180,7 +180,7 @@ namespace PlcTest.Server.PlcServer.Omron
 
             if (area.IsBit)
             {
-                if (request.WriteData == null || request.WriteData.Length < request.Points)
+                if (request.WriteData == null || request.WriteData.Length != request.Points)
                 {
                     return _protocol.BuildErrorResponse(request, 0x1104);
                 }
@@ -192,7 +192,7 @@ namespace PlcTest.Server.PlcServer.Omron
                 return _protocol.BuildWriteResponse(request);
             }
 
-            if (request.WriteData == null || request.WriteData.Length < request.Points * 2)
+            if (request.WriteData == null || request.WriteData.Length != request.Points * 2)
             {
                 return _protocol.BuildErrorResponse(request, 0x1104);
             }

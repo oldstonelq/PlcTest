@@ -13,8 +13,10 @@ namespace PlcTest.Client.ClientProtocolManagement.Inovance
     /// Modbus RTU 实现的 Inovance 协议适配器。
     /// 构造 RTU 帧： [UnitId][PDU][CRClo][CRChi]
     /// </summary>
-    public class InovanceModbusRtuClientProtocol : IPlcClientProtocol, IDataFormatConfigurable, IProtocolOptionHost
+    public class InovanceModbusRtuClientProtocol : IPlcClientProtocol, IDataFormatConfigurable, IProtocolOptionHost, IAddressLayoutProvider
     {
+        AddressLayout IAddressLayoutProvider.Layout => AddressLayout.Inovance(CpuModel);
+
         /// <summary>
         /// 单元标识符，设备地址，一般默认1
         /// </summary>

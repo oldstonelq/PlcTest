@@ -131,12 +131,9 @@ namespace PlcTest.Server.ServerProtocolManagement.Omron
             {
                 info.IsWrite = true;
                 int dataOffset = bodyOffset + CommandBodyLength;
-                int expected = info.Points * (IsBitAreaCode(info.AreaCode) ? 1 : 2);
-                if (data.Length >= dataOffset + expected && expected > 0)
-                {
-                    info.WriteData = new byte[expected];
-                    Array.Copy(data, dataOffset, info.WriteData, 0, expected);
-                }
+                // 保留完整载荷，由服务端按统一软元件表解析出的位/字类型校验长度。
+                info.WriteData = new byte[data.Length - dataOffset];
+                Array.Copy(data, dataOffset, info.WriteData, 0, info.WriteData.Length);
             }
             else if (commandCode != 0x0101)
             {
@@ -237,18 +234,6 @@ namespace PlcTest.Server.ServerProtocolManagement.Omron
                 Array.Copy(payload, 0, frame, ResponseHeaderLength, payload.Length);
             }
             return frame;
-        }
-
-        /// <summary>
-        /// 区码是否为位访问：TIM/CNT 用 09、EM 用 0x20~0x2F / 0xE0~0xE8，其余靠 catalog 判定。
-        /// </summary>
-        private static bool IsBitAreaCode(byte areaCode)
-        {
-            if (areaCode == 0x09) return true;
-            if (areaCode == 0x89) return false;
-            if ((areaCode >= 0x20 && areaCode <= 0x2F) || (areaCode >= 0xE0 && areaCode <= 0xE8)) return true;
-            if ((areaCode >= 0xA0 && areaCode <= 0xAF) || (areaCode >= 0x60 && areaCode <= 0x68)) return false;
-            return false;
         }
 
         /// <summary>按大端读一个 32 位无符号整数。</summary>

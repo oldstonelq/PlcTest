@@ -12,8 +12,10 @@ namespace PlcTest.Server.PlcServer.Inovance
     /// 内部维护两张按 Modbus 地址索引的表：线圈（位）与保持寄存器（16 位），
     /// 地址映射与客户端共用 <see cref="InovanceDeviceCatalog"/>。
     /// </summary>
-    public class InovancePlcServer : PlcServerBase
+    public class InovancePlcServer : PlcServerBase, IAddressLayoutProvider
     {
+        AddressLayout IAddressLayoutProvider.Layout => AddressLayout.Inovance(CpuModel);
+
         /// <summary>Modbus 地址空间大小（0 ~ 65535）</summary>
         private const int AddressSpace = 65536;
 
@@ -187,176 +189,61 @@ namespace PlcTest.Server.PlcServer.Inovance
         /// <summary>
         /// 把统一的软元件地址换算成 Modbus 地址与位/字属性。
         /// </summary>
-        private bool TryResolve(PlcAddress address, out int modbusAddress, out bool isBit, out string error)
+        private bool TryResolve(PlcAddress address, out int start, out int count, out bool isBit, out string error)
         {
-            modbusAddress = 0;
+            start = count = 0;
             isBit = false;
-            error = null;
+            var layout = AddressLayout.For(this);
+            error = layout.Validate(address);
+            if (error != null) return false;
 
-            if (address == null)
-            {
-                error = "地址不能为空";
-                return false;
-            }
-
-            try
-            {
-                InovanceDeviceSpec spec = InovanceDeviceCatalog.Get(address.Area, CpuModel);
-                modbusAddress = spec.ResolveStartAddress(address.Address);
-                isBit = spec.Space == InovanceAddressSpace.Coil;
-                if (modbusAddress < 0 || modbusAddress >= AddressSpace)
-                {
-                    error = $"地址换算后超出 Modbus 范围: {modbusAddress}";
-                    return false;
-                }
-                return true;
-            }
-            catch (Exception ex)
-            {
-                error = ex.Message;
-                return false;
-            }
+            var spec = InovanceDeviceCatalog.Get(address.Area, CpuModel);
+            start = spec.ResolveStartAddress(address.Address);
+            count = layout.ElementCount(address);
+            isBit = spec.Space == InovanceAddressSpace.Coil;
+            if (start >= 0 && start <= AddressSpace - count) return true;
+            error = "换算后的范围超出 Modbus 地址空间";
+            return false;
         }
 
-        /// <inheritdoc/>
-        public override Result<bool> ReadBit(PlcAddress address)
-        {
-            int modbusAddress;
-            bool isBit;
-            string error;
-            if (!TryResolve(address, out modbusAddress, out isBit, out error))
-                return Result<bool>.Fail(error);
-            if (!isBit)
-                return Result<bool>.Fail($"MemoryArea.{address.Area} 不是位区域");
+        public override Result<bool> ReadBit(PlcAddress address) => ReadSingle(address, _coils);
+        public override Result<short> ReadWord(PlcAddress address) => ReadSingle(address, _registers);
+        public override Result<bool[]> ReadBitArray(PlcAddress address) => ReadValues(address, _coils);
+        public override Result<short[]> ReadWordArray(PlcAddress address) => ReadValues(address, _registers);
+        public override Result<bool> WriteBit(PlcAddress address, bool value) => WriteBitArray(address, new[] { value });
+        public override Result<bool> WriteWord(PlcAddress address, short value) => WriteWordArray(address, new[] { value });
+        public override Result<bool> WriteBitArray(PlcAddress address, bool[] values) => WriteValues(address, _coils, values);
+        public override Result<bool> WriteWordArray(PlcAddress address, short[] values) => WriteValues(address, _registers, values);
 
-            lock (_memoryLock) { return Result<bool>.Success(_coils[modbusAddress]); }
+        private Result<T> ReadSingle<T>(PlcAddress address, T[] memory)
+        {
+            if (!TryResolve(address, out int start, out int count, out bool isBit, out string error))
+                return Result<T>.Fail(error, ErrorKind.Validation);
+            if (isBit != (typeof(T) == typeof(bool)) || count != 1)
+                return Result<T>.Fail("区域类型不匹配或需要使用数组读取", ErrorKind.Validation);
+            lock (_memoryLock) { return Result<T>.Success(memory[start]); }
         }
 
-        /// <inheritdoc/>
-        public override Result<bool[]> ReadBitArray(PlcAddress address)
+        private Result<T[]> ReadValues<T>(PlcAddress address, T[] memory)
         {
-            int modbusAddress;
-            bool isBit;
-            string error;
-            if (!TryResolve(address, out modbusAddress, out isBit, out error))
-                return Result<bool[]>.Fail(error);
-            if (!isBit)
-                return Result<bool[]>.Fail($"MemoryArea.{address.Area} 不是位区域");
-            if (address.Length <= 0)
-                return Result<bool[]>.Fail("读取长度必须大于0");
-            if (modbusAddress + address.Length > AddressSpace)
-                return Result<bool[]>.Fail("读取范围超出 Modbus 地址空间");
-
-            lock (_memoryLock)
-            {
-                bool[] values = new bool[address.Length];
-                Array.Copy(_coils, modbusAddress, values, 0, address.Length);
-                return Result<bool[]>.Success(values);
-            }
+            if (!TryResolve(address, out int start, out int count, out bool isBit, out string error))
+                return Result<T[]>.Fail(error, ErrorKind.Validation);
+            if (isBit != (typeof(T) == typeof(bool)))
+                return Result<T[]>.Fail("区域不支持本次访问方式", ErrorKind.Validation);
+            var values = new T[count];
+            lock (_memoryLock) { Array.Copy(memory, start, values, 0, count); }
+            return Result<T[]>.Success(values);
         }
 
-        /// <inheritdoc/>
-        public override Result<bool> WriteBit(PlcAddress address, bool value)
+        private Result<bool> WriteValues<T>(PlcAddress address, T[] memory, T[] values)
         {
-            int modbusAddress;
-            bool isBit;
-            string error;
-            if (!TryResolve(address, out modbusAddress, out isBit, out error))
-                return Result<bool>.Fail(error);
-            if (!isBit)
-                return Result<bool>.Fail($"MemoryArea.{address.Area} 不是位区域");
-
-            lock (_memoryLock) { _coils[modbusAddress] = value; }
-            return Result<bool>.Success(true);
-        }
-
-        /// <inheritdoc/>
-        public override Result<bool> WriteBitArray(PlcAddress address, bool[] values)
-        {
-            int modbusAddress;
-            bool isBit;
-            string error;
-            if (!TryResolve(address, out modbusAddress, out isBit, out error))
-                return Result<bool>.Fail(error);
-            if (!isBit)
-                return Result<bool>.Fail($"MemoryArea.{address.Area} 不是位区域");
-            if (values == null || values.Length == 0)
-                return Result<bool>.Fail("写入数据为空");
-            if (modbusAddress + values.Length > AddressSpace)
-                return Result<bool>.Fail("写入范围超出 Modbus 地址空间");
-
-            lock (_memoryLock) { Array.Copy(values, 0, _coils, modbusAddress, values.Length); }
-            return Result<bool>.Success(true);
-        }
-
-        /// <inheritdoc/>
-        public override Result<short> ReadWord(PlcAddress address)
-        {
-            int modbusAddress;
-            bool isBit;
-            string error;
-            if (!TryResolve(address, out modbusAddress, out isBit, out error))
-                return Result<short>.Fail(error);
-            if (isBit)
-                return Result<short>.Fail($"MemoryArea.{address.Area} 不是字区域");
-
-            lock (_memoryLock) { return Result<short>.Success(_registers[modbusAddress]); }
-        }
-
-        /// <inheritdoc/>
-        public override Result<short[]> ReadWordArray(PlcAddress address)
-        {
-            int modbusAddress;
-            bool isBit;
-            string error;
-            if (!TryResolve(address, out modbusAddress, out isBit, out error))
-                return Result<short[]>.Fail(error);
-            if (isBit)
-                return Result<short[]>.Fail($"MemoryArea.{address.Area} 不是字区域");
-            if (address.Length <= 0)
-                return Result<short[]>.Fail("读取长度必须大于0");
-            if (modbusAddress + address.Length > AddressSpace)
-                return Result<short[]>.Fail("读取范围超出 Modbus 地址空间");
-
-            lock (_memoryLock)
-            {
-                short[] values = new short[address.Length];
-                Array.Copy(_registers, modbusAddress, values, 0, address.Length);
-                return Result<short[]>.Success(values);
-            }
-        }
-
-        /// <inheritdoc/>
-        public override Result<bool> WriteWord(PlcAddress address, short value)
-        {
-            int modbusAddress;
-            bool isBit;
-            string error;
-            if (!TryResolve(address, out modbusAddress, out isBit, out error))
-                return Result<bool>.Fail(error);
-            if (isBit)
-                return Result<bool>.Fail($"MemoryArea.{address.Area} 不是字区域");
-
-            lock (_memoryLock) { _registers[modbusAddress] = value; }
-            return Result<bool>.Success(true);
-        }
-
-        /// <inheritdoc/>
-        public override Result<bool> WriteWordArray(PlcAddress address, short[] values)
-        {
-            int modbusAddress;
-            bool isBit;
-            string error;
-            if (!TryResolve(address, out modbusAddress, out isBit, out error))
-                return Result<bool>.Fail(error);
-            if (isBit)
-                return Result<bool>.Fail($"MemoryArea.{address.Area} 不是字区域");
-            if (values == null || values.Length == 0)
-                return Result<bool>.Fail("写入数据为空");
-            if (modbusAddress + values.Length > AddressSpace)
-                return Result<bool>.Fail("写入范围超出 Modbus 地址空间");
-
-            lock (_memoryLock) { Array.Copy(values, 0, _registers, modbusAddress, values.Length); }
+            if (!TryResolve(address, out int start, out int count, out bool isBit, out string error))
+                return Result<bool>.Fail(error, ErrorKind.Validation);
+            if (isBit != (typeof(T) == typeof(bool)))
+                return Result<bool>.Fail("区域不支持本次访问方式", ErrorKind.Validation);
+            if (values == null || values.Length != count)
+                return Result<bool>.Fail($"{address.Length} 点需要 {count} 个值", ErrorKind.Validation);
+            lock (_memoryLock) { Array.Copy(values, 0, memory, start, count); }
             return Result<bool>.Success(true);
         }
 
@@ -409,19 +296,12 @@ namespace PlcTest.Server.PlcServer.Inovance
         /// <inheritdoc/>
         public override void ResetRegisterValues(MemoryArea area, int start, int length)
         {
-            if (length <= 0) return;
-
-            int modbusAddress;
-            bool isBit;
-            string error;
-            if (!TryResolve(new PlcAddress(area, start, false, null, length), out modbusAddress, out isBit, out error))
-                return;
-            if (modbusAddress + length > AddressSpace) return;
-
+            var address = new PlcAddress(area, start, false, null, length);
+            if (!TryResolve(address, out int offset, out int count, out bool isBit, out _)) return;
             lock (_memoryLock)
             {
-                if (isBit) Array.Clear(_coils, modbusAddress, length);
-                else Array.Clear(_registers, modbusAddress, length);
+                if (isBit) Array.Clear(_coils, offset, count);
+                else Array.Clear(_registers, offset, count);
             }
         }
 

@@ -16,7 +16,7 @@ namespace PlcTest.Models
         /// </summary>
         public int Address { get; set; }
         /// <summary>
-        /// 操作长度，默认值为 1。
+        /// 逻辑点数，默认值为 1。一个点可以占用多个寄存器，不等同于字节数或数组长度。
         /// </summary>
         public int Length { get; set; }
         /// <summary>

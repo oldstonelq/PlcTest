@@ -447,12 +447,12 @@ namespace PlcTest.View.Forms
                         return;
                     }
 
-                    address.Length = values.Length;
+                    address = AddressLayout.For(_server).ForWrite(address, values.Length);
                     Result<bool> result = values.Length == 1
                         ? await Task.Run(() => _server.WriteBit(address, values[0]))
                         : await Task.Run(() => _server.WriteBitArray(address, values));
 
-                    ShowWriteResult(result, address, values.Length);
+                    ShowWriteResult(result, address, address.Length);
                 }
                 else
                 {
@@ -464,12 +464,12 @@ namespace PlcTest.View.Forms
                         return;
                     }
 
-                    address.Length = values.Length;
+                    address = AddressLayout.For(_server).ForWrite(address, values.Length);
                     Result<bool> result = values.Length == 1
                         ? await Task.Run(() => _server.WriteWord(address, values[0]))
                         : await Task.Run(() => _server.WriteWordArray(address, values));
 
-                    ShowWriteResult(result, address, values.Length);
+                    ShowWriteResult(result, address, address.Length);
                 }
             }
             catch (Exception ex)

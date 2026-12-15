@@ -1,5 +1,6 @@
 using PlcTest.Client.ClientInterface;
 using PlcTest.Models;
+using PlcTest.Protocols;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -224,7 +225,10 @@ namespace PlcTest.Client.PlcClient
         }
 
         public Result<bool> ReadBit(PlcAddress address) => First(ReadBitArray(address));
-        public Result<short> ReadWord(PlcAddress address) => First(ReadWordArray(address));
+        public Result<short> ReadWord(PlcAddress address)
+            => Execute(address, AreaAccess.Word, a => AddressLayout.For(Protocol).ElementCount(a) == 1
+                ? First(ReadSegments<short>(a, _communicationProtocol.ParseReadWordResponse))
+                : Result<short>.Fail("读取多个字请使用 ReadWordArray", ErrorKind.Validation));
         public Result<bool> WriteBit(PlcAddress address, bool value) => WriteBitArray(address, new[] { value });
         public Result<bool> WriteWord(PlcAddress address, short value) => WriteWordArray(address, new[] { value });
 
@@ -285,15 +289,16 @@ namespace PlcTest.Client.PlcClient
         private Result<T[]> ReadSegments<T>(PlcAddress address, Func<byte[], int, Result<T[]>> parse)
         {
             var plan = PlanSegments(address, false);
-            T[] all = plan.Count > 1 ? new T[address.Length] : null;
+            var layout = AddressLayout.For(Protocol);
+            T[] all = plan.Count > 1 ? new T[layout.ElementCount(address)] : null;
             int at = 0;
             for (int i = 0; i < plan.Count; i++)
             {
                 PlcAddress part = plan[i];
                 var one = Exchange(() => Protocol.BuildCompletePack(Protocol.BuildReadData(part)),
                     response => parse(response, part.Length));
-                int count = part.Length;
-                if (plan.Count > 1 && one.IsSuccess && (one.Data == null || one.Data.Length != count))
+                int count = layout.ElementCount(part);
+                if (one.IsSuccess && (one.Data == null || one.Data.Length != count))
                     one = ProtocolError<T[]>($"响应数据数量与预期的 {count} 个值不符");
                 if (!one.IsSuccess)
                 {
@@ -311,9 +316,11 @@ namespace PlcTest.Client.PlcClient
         {
             if (values == null || values.Length == 0)
                 return Result<bool>.Fail("写入数据为空", ErrorKind.Validation);
+            var layout = AddressLayout.For(Protocol);
+            int expected = layout.ElementCount(address);
+            if (values.Length != expected)
+                return Result<bool>.Fail($"{address.Length} 点需要 {expected} 个值，实际 {values.Length} 个", ErrorKind.Validation);
             var plan = PlanSegments(address, true);
-            if (plan.Count > 1 && values.Length != address.Length)
-                return Result<bool>.Fail($"写入数据个数 {values.Length} 与地址长度 {address.Length} 不一致，无法分段", ErrorKind.Validation);
 
             int at = 0;
             for (int i = 0; i < plan.Count; i++)
@@ -324,7 +331,7 @@ namespace PlcTest.Client.PlcClient
                     T[] slice = values;
                     if (plan.Count > 1)
                     {
-                        slice = new T[part.Length];
+                        slice = new T[layout.ElementCount(part)];
                         Array.Copy(values, at, slice, 0, slice.Length);
                     }
                     at += slice.Length;
@@ -365,15 +372,6 @@ namespace PlcTest.Client.PlcClient
         /// <returns>null 表示校验通过，否则为错误信息</returns>
         private string CheckAddress(PlcAddress address, AreaAccess needed)
         {
-            if (address == null)
-            {
-                return "地址不能为空";
-            }
-            if (address.Length <= 0)
-            {
-                return "操作长度必须大于 0";
-            }
-
             AreaAccess allowed;
             try
             {
@@ -391,25 +389,7 @@ namespace PlcTest.Client.PlcClient
                 return $"软元件区域 {address.Area} 不支持{kind}访问";
             }
 
-            // 编号范围：协议只声明该区域的最大编号（-1 表示不限制），
-            // 越界判断（起始点、连续访问的末点）统一在这里算，越界就直接拦下，不发给 PLC。
-            // 这样每个协议只需提供一个数字，不必各写一遍同样的校验逻辑。
-            int maxIndex = _communicationProtocol.GetMaxIndex(address.Area);
-            if (maxIndex >= 0)
-            {
-                if (address.Address > maxIndex)
-                {
-                    return $"软元件区域 {address.Area} 起始编号 {address.Address} 超出允许范围 0~{maxIndex}";
-                }
-
-                int lastIndex = address.Address + Math.Max(address.Length, 1) - 1;
-                if (lastIndex > maxIndex)
-                {
-                    return $"软元件区域 {address.Area} 连续访问到编号 {lastIndex}，超出允许范围 0~{maxIndex}";
-                }
-            }
-
-            return null;
+            return AddressLayout.For(Protocol).Validate(address, Protocol.GetMaxIndex(address.Area));
         }
 
         /// <summary>

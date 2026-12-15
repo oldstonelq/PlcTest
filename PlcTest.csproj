@@ -109,6 +109,7 @@
     <Compile Include="Models\ProtocolOption.cs" />
     <Compile Include="Models\RequestInfo.cs" />
     <Compile Include="Models\Result.cs" />
+    <Compile Include="Protocols\AddressLayout.cs" />
     <Compile Include="Protocols\StreamFrameBuffer.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

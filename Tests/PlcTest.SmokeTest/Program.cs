@@ -99,6 +99,7 @@ namespace PlcTest.SmokeTest
             TestReconnect(true);
             TestReconnect(false);
             TestTcpFraming();
+            TestAddressLayout();
 
             Console.WriteLine();
             Console.WriteLine(_failed == 0 ? "全部通过" : $"失败 {_failed} 项");
@@ -1797,6 +1798,26 @@ namespace PlcTest.SmokeTest
             Result<bool[]> bits = client.ParseReadBitResponse(comm.LastResponse, 1);
             Check("FINS 读 CIO 100.05 = ON", bits.IsSuccess && bits.Data[0], bits.ErrorMsg ?? "");
 
+            foreach (var area in OmronFinsDeviceCatalog.All.Where(item => item.SupportsBit))
+            {
+                var address = PlcAddress.Bit(area.Area, 15, area.Area == MemoryArea.EM ? (int?)0x16 : null, 3);
+                var values = new[] { true, false, true };
+                comm.Feed(client.BuildCompletePack(client.BuildWriteData(address, client.GetWriteBitData(values))));
+                var write = client.ParseWriteResponse(comm.LastResponse);
+                Check("FINS 按位写入每点一字节 " + area.Area,
+                    write.IsSuccess && server.ReadBitArray(address).Data.SequenceEqual(values), write.ErrorMsg ?? "");
+            }
+
+            var target = PlcAddress.Word(MemoryArea.D, 20);
+            byte[] command = client.BuildWriteData(target, client.GetWriteWordData(new short[] { 5678 }));
+            foreach (byte[] invalid in new[] { command.Take(command.Length - 1).ToArray(), command.Concat(new byte[] { 0 }).ToArray() })
+            {
+                comm.Feed(client.BuildCompletePack(invalid));
+                var rejected = client.ParseWriteResponse(comm.LastResponse);
+                Check("FINS 写载荷长度不符时不改变原值：" + (invalid.Length - 8) + " 字节",
+                    rejected.EndCode == 0x1104 && server.ReadWord(target).Data == 1234, rejected.ErrorMsg ?? "");
+            }
+
             // ---- EM 按 bank 隔离 ----
             server.WriteWord(PlcAddress.Word(MemoryArea.EM, 5, 3, 1), 777);
             comm.Feed(client.BuildCompletePack(
@@ -2450,7 +2471,8 @@ namespace PlcTest.SmokeTest
             // ---- 汇川：CN 有两段，32 位段（C200–C255 @0xF700）不能漏 ----
             var inovance = new InovancePlcServer(new LoopbackServerCommunication(), new InovanceModbusTcpServerProtocol());
             inovance.WriteWord(PlcAddress.Word(MemoryArea.CN, 100, null, 1), 111);
-            inovance.WriteWordArray(PlcAddress.Word(MemoryArea.CN, 205, null, 2), new short[] { 3, 5 });
+            Check("汇川 ClearAll 前写满两个 32 位点", inovance.WriteWordArray(
+                PlcAddress.Word(MemoryArea.CN, 205, null, 2), new short[] { 3, 5, 7, 9 }).IsSuccess, "");
             inovance.WriteWord(PlcAddress.Word(MemoryArea.D, 10, null, 1), 7);
 
             inovance.ResetAllRegisterValues(MemoryArea.CN);
@@ -2459,7 +2481,7 @@ namespace PlcTest.SmokeTest
                 inovance.ReadWord(PlcAddress.Word(MemoryArea.CN, 100, null, 1)).Data == 0, "");
             Result<short[]> cn32 = inovance.ReadWordArray(PlcAddress.Word(MemoryArea.CN, 205, null, 2));
             Check("汇川 ClearAll 清掉 32 位段 C205/C206",
-                cn32.IsSuccess && cn32.Data[0] == 0 && cn32.Data[1] == 0,
+                cn32.IsSuccess && cn32.Data.SequenceEqual(new short[4]),
                 cn32.IsSuccess ? cn32.Data[0] + "/" + cn32.Data[1] : cn32.ErrorMsg);
             Check("汇川 ClearAll 不影响 D 区",
                 inovance.ReadWord(PlcAddress.Word(MemoryArea.D, 10, null, 1)).Data == 7, "");

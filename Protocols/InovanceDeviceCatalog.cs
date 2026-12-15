@@ -189,7 +189,8 @@ namespace PlcTest.Protocols
             {
                 throw new ArgumentOutOfRangeException(nameof(index), index, $"{Name}({Area}) 编号 {index} 不在任何地址段内");
             }
-            return points * segment.RegistersPerPoint;
+            if (!CanAccess(index, points)) throw new ArgumentOutOfRangeException(nameof(points), "点数非法或跨越地址段边界");
+            return checked(points * segment.RegistersPerPoint);
         }
 
         /// <summary>
@@ -203,8 +204,7 @@ namespace PlcTest.Protocols
             {
                 return false;
             }
-            int last = index + (points > 1 ? points : 1) - 1;
-            return last <= segment.EndIndex;
+            return points > 0 && points <= segment.EndIndex - index + 1;
         }
     }
 

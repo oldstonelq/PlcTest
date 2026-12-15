@@ -70,7 +70,7 @@
 - **会话就绪**：首次连接和心跳重连共用 `OpenSession()`。S7 重新执行 COTP 和 Setup，FINS 重新分配节点。握手成功前 `IsConnected` 为 `false`，握手失败关闭传输，断开时清除协商状态。
 - **TCP 帧定界**：连接独占 `StreamFrameBuffer`。协议判长返回正数时读满一帧，`0` 继续收头，`-1` 才按空闲判断，`-2` 表示非法。合并收到的下一帧留到下次消费，断开时丢弃未完成的帧。
 - **位/字只有一处真相**：能不能按位/按字访问由协议声明（`IPlcClientProtocol.GetAreaAccess`），客户端按方法语义（`ReadBit`/`ReadWord`）归一化地址标志，不再维护「D 为字、其余为位」这类客户端侧规则。
-- **编号上限归协议、越界判断归客户端**：`GetMaxIndex` 只声明「这个区域最大编号多少」（-1 表示不限制），起始点与连续访问末点的越界计算统一在 `CommunicationPlcClient.CheckAddress` 里做，越界返回 `ErrorKind.Validation`，不发给 PLC。
+- **地址跨度**：`CommunicationPlcClient.CheckAddress` 结合协议的 `GetMaxIndex` 和 `AddressLayout` 检查连续范围。越界返回 `ErrorKind.Validation`，不发给 PLC。
 - **软元件表集中**：四种厂商的软元件代码、位/字能力、编号进制与默认范围都收在 `Protocols/` 的 catalog 里，客户端与服务端查同一份。客户端认得的软元件，服务端就模拟，不会出现「客户端能发、服务端装不认识」。
 - **界面跟着协议走**：`GetSupportedAreas()` 返回当前协议真正支持的区域，两个工作台的软元件列表、三个下拉框、位/字视图形态都由它驱动，**PLC 上不存在的软元件不会出现在选项里**。
 - **协议私有选项统一通道**：见 [协议选项](#协议选项)，不再用 `as 具体协议类` 强制转换来设参数。
@@ -163,6 +163,7 @@ PlcAddress.Word(MemoryArea.DB, 0, dbNumber: 1, length: 10);
 ```
 
 - `PlcAddress` 只携带 `Area` / `Address` / `Length` / `IsBit` / `DbNumber` 五个字段，位与字的区别由 `IsBit` 表达。
+- **`Length` 表示逻辑点数，不一定等于数组长度**。例如汇川 H3U 的 `CN205` 读写 1 点需要 2 个 `short`，请用 `ReadWordArray` / `WriteWordArray`。输入值与点数不匹配时拒绝发送，区间清零也按点数换算。
 - **`Address` 的单位随协议而定**：三菱/汇川/欧姆龙是软元件编号，西门子是**字节偏移**（`MW100` 与 `M100.0` 落在同一字节）。分段、显示、越界判断都要按协议口径处理。
 - `MemoryArea` 共 **33 项**：三菱的 `SM` `SD` `X` `Y` `M` `L` `F` `V` `B` `D` `W` `TS` `TC` `TN` `SS` `SC` `SN` `CS` `CC` `CN` `SB` `SW` `S` `DX` `DY` `Z` `R` `ZR`，欧姆龙专用的 `CIO` `HR` `AR` `EM`（EM 的存储体走 `DbNumber`），以及西门子专用的 `DB`（块号同样走 `DbNumber`）。
 - 读写统一返回 `Result<T>`（`IsSuccess` / `Data` / `ErrorMsg`），失败不抛异常。
@@ -307,6 +308,7 @@ modbusServer.OpenServer();
 ```
 PLCClient/
 ├─ Protocols/                      软元件表 + 协议元数据（只依赖 Models）
+│  ├─ AddressLayout.cs             逻辑点、数组元素数与地址跨度换算
 │  ├─ StreamFrameBuffer.cs         单连接组帧与剩余字节管理
 │  ├─ Melsec3E4EDeviceCatalog.cs   3E/4E 共用：28 种软元件、进制、编号范围
 │  ├─ Melsec1EDeviceCatalog.cs     1E（FX 系列）：12 种，含 FX3G/FX3U 上限
@@ -413,7 +415,7 @@ dotnet build .\PLCTest.slnx -c Release
 - [ ] 西门子 S7**上真机验证**（M / X / Y / DB 区读写、两次握手、错误码分支）。已验证的只有「按公开报文样本逐字节核对」与自建服务端回环；另见下方暂缓项中的外部基准验证
 - [ ] **三菱 / 欧姆龙服务端缺地址上限校验**：两家的 `TryAddRegister` 都只判 `address < 0`，而 `D` 的上限 11135、欧姆龙各区范围都写在 catalog 里——客户端 `GetMaxIndex` 用了，服务端完全没用。后果：界面能注册 `D999999`，客户端也读得到，读回 0 且报成功，会掩盖**客户端越界访问**的 bug。汇川已经做对了（`TryResolve` + 批量长度校验），照它补即可。**成本不在判断本身**：`MelsecPlcServer` 是 6 个 MC 协议共用一个类，而 `IServerProtocol` 没暴露 `GetMaxIndex`
 - [ ] **S7 多变量的数据项偶数字节对齐**：标准要求多变量各数据项从偶数偏移开始（奇数长度的项后面补 `0x00`）。当前实现客户端与服务端都是「紧挨着拼、紧挨着读」，两边自洽但与规范不一致——**含奇数长度项（如 3 位、1 字节）的多变量请求在真机上会错位**。参考文档 §2.2 与 `Document/Siemens` 里的 Data Item 说明
-- [ ] 汇川 32 位计数器的界面展示：协议层已返回每点两个 16 位寄存器，但监视表仍按「一行一个寄存器」渲染，`C200` 以上会显示成两行（低 16 位 / 高 16 位），尚未合并成 32 位值；清零按钮也需按 2 倍长度生成数据。**解码能力已就绪**（`DataFormatConverter` + 协议上的 `DataFormat`），差的只是表格这一层
+- [ ] 汇川 32 位计数器的界面展示：读写和清零已按点数换算，监视值仍是两个 16 位元素，尚未按 `DataFormat` 合并显示为一个 32 位值。
 - [ ] 汇川 M 区分段：H3U 的 M 是 `M0–M7679` + `M8000–M8511`，中间 7680–7999 是空洞；`GetMaxIndex` 只能表达单一下限，目前按 8511 放行，空洞内地址不拦
 - [ ] 3E / 4E 的软元件范围按**基本型 QCPU**建模（`D` 到 11135、`X` 到 0x7FF）。官方手册还给出「高性能型 / 过程 / 冗余 / QnA CPU」（126 页，`D` 到 12287、`X` 到 0x1FFF）和「通用型 QCPU / LCPU」（127 页）两套更大的范围；若实际连这些机型，超出的合法地址会被误拦（不会读错，只是保守拒绝）
 - [ ] 欧姆龙 EM bank 的界面预建：`TryAddRegister` 只能建 `bank = 0xFF` 的地址，界面无法为 bank≠0 预建寄存器。可以照 S7 的做法（`PlcAddress` 带 `DbNumber` 的重载）补，优先级低

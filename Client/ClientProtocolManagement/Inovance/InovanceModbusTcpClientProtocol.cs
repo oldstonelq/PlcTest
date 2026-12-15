@@ -12,8 +12,10 @@ namespace PlcTest.Client.ClientProtocolManagement.Inovance
     /// 将请求 PDU 构建为 Modbus PDU，并通过 BuildCompletePack 封装为 MBAP + PDU。
     /// 该实现支持读取/写入线圈（位）和保持寄存器（字）。
     /// </summary>
-    public class InovanceModbusTcpClientProtocol : IPlcClientProtocol, IDataFormatConfigurable, IProtocolOptionHost
+    public class InovanceModbusTcpClientProtocol : IPlcClientProtocol, IDataFormatConfigurable, IProtocolOptionHost, IAddressLayoutProvider
     {
+        AddressLayout IAddressLayoutProvider.Layout => AddressLayout.Inovance(CpuModel);
+
         /// <summary>
         /// 事务标识符（Transaction Identifier），用于区分请求和响应。每次发送请求时递增。
         /// </summary>

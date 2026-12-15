@@ -1,4 +1,5 @@
 using PlcTest.Models;
+using PlcTest.Protocols;
 using PlcTest.Server.ServerInterface;
 using System;
 using System.Collections.Concurrent;
@@ -18,8 +19,10 @@ namespace PlcTest.Server.PlcServer.Siemens
     /// （分帧靠 TPKT 长度，Setup 的 PDU 直接回显请求值）。
     /// </para>
     /// </summary>
-    public class S7PlcServer : PlcServerBase
+    public class S7PlcServer : PlcServerBase, IAddressLayoutProvider
     {
+        AddressLayout IAddressLayoutProvider.Layout { get; } = AddressLayout.ByteMemory(AreaSize);
+
         /// <summary>每个区的字节数。真机 S7-1200 的 M 区通常 8–16KB，这里给 64KB 与 HSL 同量级，够测。</summary>
         private const int AreaSize = 65536;
 
@@ -244,18 +247,18 @@ namespace PlcTest.Server.PlcServer.Siemens
                 return false;
             }
 
-            int startBit = item.ByteOffset * 8;
-            int lastByte = (startBit + item.Length - 1) / 8;
+            long lastByte = item.ByteOffset + (item.Length - 1L) / 8;
             if (lastByte >= buffer.Length)
             {
                 // 明确报错，不学 HSL 那样「越界读返回全 0 且报成功」——
                 // 那样客户端拿到半真半假的数据，还以为是 PLC 里就是 0
-                error = $"越界：位 {startBit} + {item.Length} 超过 {item.Area} 区 {buffer.Length} 字节";
+                error = $"越界：位 {item.ByteOffset * 8L} + {item.Length} 超过 {item.Area} 区 {buffer.Length} 字节";
                 return false;
             }
 
             lock (_memoryLock)
             {
+                int startBit = item.ByteOffset * 8;
                 bits = new bool[item.Length];
                 for (int i = 0; i < bits.Length; i++)
                 {
@@ -279,7 +282,7 @@ namespace PlcTest.Server.PlcServer.Siemens
                 return false;
             }
 
-            int byteCount = item.Length * 2;
+            long byteCount = item.Length * 2L;
             if (item.ByteOffset < 0 || item.Length <= 0
                 || item.ByteOffset + byteCount > buffer.Length)
             {
@@ -331,14 +334,14 @@ namespace PlcTest.Server.PlcServer.Siemens
         {
             error = null;
 
-            int startBit = item.ByteOffset * 8;
-            int lastByte = (startBit + item.Length - 1) / 8;
+            long lastByte = item.ByteOffset + (item.Length - 1L) / 8;
             if (item.ByteOffset < 0 || item.Length <= 0 || lastByte >= buffer.Length)
             {
-                error = $"越界：位 {startBit} + {item.Length} 超过 {item.Area} 区 {buffer.Length} 字节";
+                error = $"越界：位 {item.ByteOffset * 8L} + {item.Length} 超过 {item.Area} 区 {buffer.Length} 字节";
                 return false;
             }
 
+            int startBit = item.ByteOffset * 8;
             bool packed = item.WriteData.Length != item.Length;
             int required = packed ? (item.Length + 7) / 8 : item.Length;
             if (item.WriteData.Length < required)
@@ -376,7 +379,7 @@ namespace PlcTest.Server.PlcServer.Siemens
         {
             error = null;
 
-            int byteCount = item.Length * 2;
+            long byteCount = item.Length * 2L;
             if (item.ByteOffset < 0 || item.Length <= 0
                 || item.ByteOffset + byteCount > buffer.Length)
             {
@@ -546,7 +549,7 @@ namespace PlcTest.Server.PlcServer.Siemens
             byte[] buffer = BufferOf(area, dbNumber);
             // address 是**字节偏移**（与 ReadWord/WriteWord 同口径），不是字编号：
             // 写成 address*2 会让界面初始化 D100 实际清到字节 200，读 MW100 时看到的还是旧值
-            if (buffer == null || address < 0 || address + 1 >= buffer.Length)
+            if (buffer == null || address < 0 || (long)address + 1 >= buffer.Length)
             {
                 return false;
             }
